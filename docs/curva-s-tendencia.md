@@ -1,22 +1,15 @@
 # Tendência da Curva S
 
-## Fórmula e diagnóstico
+Quando há variações válidas, a linha laranja começa no mesmo ponto do último Realizado exibido no corte, com a precisão do percentual original. O histórico anterior fica sem linha laranja. Os valores futuros são limitados a 0%–100%.
 
-A fórmula anterior usava até quatro variações; a versão intermediária ampliou a janela para seis, mas aplicava somente a média ponderada por recência. Com isso, um intervalo recente pequeno podia reduzir toda a velocidade projetada. A fórmula atual combina a velocidade média de todas as variações válidas da janela (70%) com uma média ponderada (30%), usando pesos de 1 à mais antiga até `n` à mais recente e normalizando cada variação pelo número real de dias. A projeção não usa o programado nem a diferença em relação a ele; estar adiantado não acelera a tendência.
+Cada período da visualização com pelo menos um lançamento pode contribuir com uma observação. A data usada para medir o ritmo é a última referência efetivamente lançada dentro daquele período. O valor é o realizado acumulado do setor ou grupo nessa referência. Uma revisão substitui a versão anterior da mesma medição conforme o instante de gravação. Um período sem lançamento mantém o acumulado exibido, mas não cria outra observação. Percentuais consecutivos repetidos são consolidados na primeira ocorrência, sem criar variações zero; o intervalo até o próximo percentual distinto inclui o tempo decorrido durante essas repetições.
 
-Como referência reproduzível para os dados informados da Caldeiraria em 24/11/2026, os valores decimais abaixo são apenas um exemplo compatível com os percentuais exibidos (3%, 6%, 8%, 9%, 9%, 10%) e com a última evolução de 0,43 p.p.; não substituem os valores originais da base:
+Para cada par de observações consecutivas, divide-se a variação em pontos percentuais pelos dias operacionais transcorridos. A projeção usa a média aritmética das últimas três taxas válidas. Quando há uma ou duas taxas, usa as disponíveis. Com uma única medição abaixo de 100%, o ritmo é desconhecido. Uma taxa média nula ou negativa mantém a projeção no último realizado.
 
-| Medida | Semana 1 | Semana 2 | Semana 3 | Semana 4 | Semana 5 | Semana 6 |
-|---|---:|---:|---:|---:|---:|---:|
-| Realizado | 3,20% | 5,70% | 7,80% | 8,80% | 9,09% | 9,52% |
-| Variação (p.p.) | — | 2,50 | 2,10 | 1,00 | 0,29 | 0,43 |
+Os dias projetados seguem o calendário do setor, com os dias da semana e as exceções cadastradas. Na ausência de calendário confirmado, a curva usa as datas da entressafra e dias corridos. A previsão de conclusão continua exigindo ao menos quatro variações válidas e ritmo positivo.
 
-Com quatro variações, a fórmula anterior estimaria 0,669 p.p./semana e 10,189% na semana seguinte. A versão intermediária, usando só a média ponderada das cinco variações, estimaria 1,065666... p.p./semana e 10,585666...%. Na fórmula atual, a média histórica das cinco variações é 1,264 p.p./semana e a média ponderada recente é 0,867333...; a combinação estima 1,145 p.p./semana e 10,665% na semana seguinte. Isso reduz o efeito de uma semana fraca sem descartar a evolução recente. Na aplicação, o cálculo usa os valores reais completos, não os percentuais arredondados mostrados na tabela.
+## Comparação ilustrativa da Caldeiraria
 
-## Histórico, corte e projeção
+Em uma série semanal de teste com 0%, 0%, 0%, 0%, 3%, 7% e 12% realizados, as observações distintas são 0%, 3%, 7% e 12%, nas datas em que cada valor apareceu pela primeira vez. As taxas resultantes são 0,75, 4 e 5 pontos por semana; a projeção após mais sete dias é 15,25%. A linha não cria três variações zero para as repetições de 0%, mas considera o tempo até o primeiro avanço.
 
-A linha começa na data e no percentual do último realizado e segue a velocidade estimada, limitada a 100%. São necessárias duas variações válidas para desenhar a tendência. A previsão de conclusão é apresentada somente após pelo menos quatro variações válidas e quando a velocidade for positiva; a data é calculada a partir do percentual restante e da velocidade diária estimada.
-
-O histórico usado pelo setor é reconstruído por referência semanal e instante de gravação. Em consultas com data de corte, somente revisões gravadas até 23:59:59 de Brasília nessa data entram no cálculo. Novas medições recalculam a janela e a inclinação, sem alterar programado, realizado, lançamentos ou fechamentos publicados.
-
-As posições são médias simples das O.S. do setor. Em outros recortes ponderados, a série mantém os pesos oficiais existentes; a tendência consome as posições realizadas do próprio recorte. Percentuais negativos de revisão reduzem a velocidade, que tem piso zero.
+O programado de 5% não entra em nenhum desses cálculos. A série ilustra a diferença entre as fórmulas e não representa o histórico de produção da Caldeiraria.

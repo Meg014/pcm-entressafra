@@ -1,7 +1,7 @@
 <?php
 $this->Html->script('curva-semanal-layout.js?v='.filemtime(WWW_ROOT.'js/curva-semanal-layout.js'), ['block'=>true]);
 $format=static fn($v)=>$v===null?'—':number_format((float)$v,0,',','.').'%';
-$short=$format;
+$trendLabel=static fn($v)=>rtrim(rtrim(number_format((float)$v,2,',','.'),'0'),',').'%';
 $date=static fn($v)=>(new DateTimeImmutable($v))->format('d/m/Y');
 $simulated=!empty($weekly['simulation']);
 $latest=$weekly['latest'];$points=$weekly['points'];$delta=$latest['diferenca']??null;
@@ -73,10 +73,10 @@ $path=static function($key)use($sets,$x,$y){$segments=[];$connected=false;foreac
 <?php if($simulated): ?><text x="64" y="22" font-size="12" font-weight="700" fill="#86601e">SIMULAÇÃO — DADOS FICTÍCIOS</text><?php endif; ?>
 <?php foreach([0,20,40,60,80,100] as $value): ?><line x1="64" x2="<?= $width-44 ?>" y1="<?= $y($value) ?>" y2="<?= $y($value) ?>" stroke="#e3e8ec"/><text x="12" y="<?= $y($value)+4 ?>" font-size="12" fill="#70828d"><?= $value ?>%</text><?php endforeach; ?>
 <?php foreach($colors as $key=>$color): ?><path data-series="<?= h($key) ?>" d="<?= h($path($key)) ?>" fill="none" stroke="<?= h($color) ?>" stroke-width="3" <?= $key==='tendencia'?'stroke-dasharray="8 5"':'' ?>/><?php endforeach; ?>
-<?php foreach(['realizado','programado','tendencia'] as $key): foreach($points as $i=>$p): if($p[$key]===null)continue;$cx=$x($p);$cy=$y($p[$key]);$id='curve-label-'.$key.'-'.$i; ?>
-<circle class="curve-point" data-point-series="<?= h($key) ?>" data-value="<?= h($p[$key]) ?>" tabindex="0" cx="<?= h($cx) ?>" cy="<?= h($cy) ?>" r="3.5" fill="<?= h($colors[$key]) ?>"><title><?= h($names[$key].' · Período '.$p['semana'].' · '.$date($p['inicio']).' a '.$date($p['fim']).' · '.$format($p[$key])) ?></title></circle>
+<?php foreach(['realizado','programado','tendencia'] as $key): foreach($points as $i=>$p): if($p[$key]===null || (!$simulated && $key==='tendencia' && $p['realizado']!==null))continue;$label=$key==='tendencia'?$trendLabel($p[$key]):$format($p[$key]);$cx=$x($p);$cy=$y($p[$key]);$id='curve-label-'.$key.'-'.$i; ?>
+<circle class="curve-point" data-point-series="<?= h($key) ?>" data-value="<?= h($p[$key]) ?>" tabindex="0" cx="<?= h($cx) ?>" cy="<?= h($cy) ?>" r="3.5" fill="<?= h($colors[$key]) ?>"><title><?= h($names[$key].' · Período '.$p['semana'].' · '.$date($p['inicio']).' a '.$date($p['fim']).' · '.$label) ?></title></circle>
 <line id="<?= h($id) ?>" class="curve-label-connector" x1="<?= h($cx) ?>" y1="<?= h($cy) ?>" x2="<?= h($cx) ?>" y2="<?= h($cy-14) ?>" stroke="<?= h($colors[$key]) ?>" visibility="hidden"/>
-<text class="curve-point-label" data-point-label data-point-x="<?= h($cx) ?>" data-point-y="<?= h($cy) ?>" data-connector="<?= h($id) ?>" x="<?= h($cx) ?>" y="<?= h($cy-14) ?>" text-anchor="middle" fill="<?= h($colors[$key]) ?>"><?= h($short($p[$key])) ?></text>
+<text class="curve-point-label" data-point-label data-point-x="<?= h($cx) ?>" data-point-y="<?= h($cy) ?>" data-connector="<?= h($id) ?>" x="<?= h($cx) ?>" y="<?= h($cy-14) ?>" text-anchor="middle" fill="<?= h($colors[$key]) ?>"><?= h($label) ?></text>
 <?php endforeach; endforeach; ?>
 <?php foreach($points as $i=>$p): $cx=$x($p);$axisX=64+$i/max(1,count($points)-1)*($width-108); ?><g data-week="<?= h($p['semana']) ?>"><title><?= h('Período '.$p['semana'].' · '.$date($p['inicio']).' a '.$date($p['fim']).' · análise '.$date($p['referencia'])) ?></title><line x1="<?= h($cx) ?>" x2="<?= h($axisX) ?>" y1="335" y2="363" stroke="#b8c7d0"/><text x="<?= h($axisX) ?>" y="382" text-anchor="middle" class="curve-axis-week">Período <?= h($p['semana']) ?></text><text x="<?= h($axisX) ?>" y="399" text-anchor="middle" class="curve-axis-date"><?= h((new DateTimeImmutable($p['inicio']))->format('d/m/y')) ?></text><text x="<?= h($axisX) ?>" y="414" text-anchor="middle" class="curve-axis-date">a <?= h((new DateTimeImmutable($p['fim']))->format('d/m/y')) ?></text></g><?php endforeach; ?>
 </svg></div>
@@ -96,7 +96,7 @@ $path=static function($key)use($sets,$x,$y){$segments=[];$connected=false;foreac
 <p>Programado automático — modelo histórico: referência estimada, não um cronograma aprovado pelos setores. Não utiliza pesos, quantidades planejadas ou metas semanais manuais.</p>
 <p>Fechamento às terças-feiras · terça a segunda · horário de Brasília · média simples, todas as O.S. com peso igual. Período sem lançamento: mantém o último acumulado válido; somente O.S. sem histórico anterior começa em 0%.</p>
 <p><?= h($weekly['days']['regra']??$weekly['days']['motivo']) ?>. A barra de dias usa o mesmo calendário operacional do programado, até a data consultada. Os indicadores usam a posição até a data consultada.</p>
-<p>Tendência: combina a velocidade média de até seis variações semanais (70%) com a média ponderada por recência (30%). Usa os percentuais originais, parte do último realizado e limita a projeção a 0%–100%, evitando que uma única semana determine o ritmo. A previsão de conclusão aparece após pelo menos quatro variações válidas e velocidade positiva; não representa execução real.</p>
+<p>A tendência parte do último realizado e usa a média de até três variações recentes, em pontos percentuais por dia operacional. Apenas períodos com lançamento entram na média. A projeção fica entre 0% e 100%. A previsão de conclusão aparece após pelo menos quatro variações válidas e velocidade positiva; não representa execução real.</p>
 <p>A linha azul usa o calendário atual em todo o período. <?= $simulated?'Nesta simulação, tabela e indicadores são fictícios; os fechamentos reais permanecem preservados.':'No modo semanal sem corte, os fechamentos preservam seu programado publicado, inclusive versões legadas. A visualização automática e a consulta por corte comparam com o calendário atual; mudanças posteriores no calendário não reescrevem os fechamentos.' ?></p>
 <p>A área da curva vem da classificação principal do caderno ou da O.S. A equipe executante e suas permissões continuam definidas pelo TOTVS.</p>
 </details>

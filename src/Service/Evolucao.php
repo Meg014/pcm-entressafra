@@ -208,10 +208,7 @@ final class Evolucao
         $observed=array_values(array_filter($past,function($p)use($activities,$asOf) {
             foreach($activities as $a) { if (!$this->state((int)$a['id'],$p['referencia'],$asOf)['pendente']) { return true; } } return false;
         }));
-        $history = count($observed) >= 2
-            ? array_values(array_filter($past, static fn($p) => $p['referencia'] >= $observed[0]['referencia']))
-            : [];
-        $points = CurvaSemanal::trend($points, $history);
+        $points = CurvaSemanal::trend($points, $observed);
         $last=$past?end($past):null; $previous=count($past)>1?$past[count($past)-2]:null;
         $actual=$last['realizado']??null; $target=$scopedCalendars?($last['programado']??null):($targets[$reference]??null);
         // The approved plan is for the complete season, never silently reused as a sector target.

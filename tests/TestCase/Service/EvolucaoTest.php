@@ -227,11 +227,11 @@ class EvolucaoTest extends TestCase
         $r=$this->service->report($this->season,$this->service->activities($this->season),'2026-09-14');
         $this->assertNull($r['programado']);
         $future=array_values(array_filter($r['points'],fn($p)=>$p['referencia']==='2026-09-21'))[0];
-        $this->assertNull($future['realizado']);$this->assertNull($future['tendencia']);
+        $this->assertNull($future['realizado']);$this->assertSame(45.,$future['tendencia']);
         $this->save('2026-09-21',70);
         $r=$this->service->report($this->season,$this->service->activities($this->season),'2026-09-21');
         $future=array_values(array_filter($r['points'],fn($p)=>$p['referencia']==='2026-09-28'))[0];
-        $this->assertSame(49.5,$future['tendencia']);
+        $this->assertSame(50.,$future['tendencia']);
     }
     public function testIdempotencyPayloadReuseIsRejected(): void
     {

@@ -251,7 +251,7 @@ class CurvaSemanalTest extends TestCase
         $this->assertSame($cut,$service->report($this->season,$this->area,$now,'2026-11-09','automatica'));
         $this->assertSame(67.5,$service->report($this->season,$this->area,$now)['latest']['realizado']);
     }
-    public function testForecastUsesWeeklyHistoryInBothViewsAndHonorsRevisionCutoff(): void
+    public function testForecastUsesObservedPeriodsInEachViewAndHonorsRevisionCutoff(): void
     {
         $table = Access::table('Entressafras');
         $season = $table->get($this->season);
@@ -275,12 +275,74 @@ class CurvaSemanalTest extends TestCase
             $this->assertSame(67.5,$anchor['tendencia']);
             $future = $points[$anchor['semana']];
             $days = (new \DateTimeImmutable('2026-11-02'))->diff(new \DateTimeImmutable($future['fim']))->days;
-            $this->assertEqualsWithDelta(67.5 + $days * 2.55 / 7, $future['tendencia'], 0.000001);
+            $this->assertEqualsWithDelta(67.5 + $days * ($mode === 'automatica' ? 3. : 2.5) / 7, $future['tendencia'], 0.000001);
         }
         $before = $read('automatica','2026-11-02');
         $this->record($this->orders[3],60,2,'2026-11-03 03:00:00');
         $this->assertSame($before,$read('automatica','2026-11-02'));
         $this->assertNotEquals(array_column($before,'tendencia'),array_column($read('automatica','2026-11-03'),'tendencia'));
+    }
+
+    public function testForecastSkipsRepeatedPercentagesWithoutResettingElapsedTime(): void
+    {
+        $points = [
+            ['referencia'=>'2026-10-01','realizado'=>10.,'programado'=>12.,'tendencia'=>null],
+            ['referencia'=>'2026-10-04','realizado'=>20.,'programado'=>18.,'tendencia'=>null],
+            ['referencia'=>'2026-10-07','realizado'=>20.,'programado'=>24.,'tendencia'=>null],
+            ['referencia'=>'2026-10-11','realizado'=>40.,'programado'=>30.,'tendencia'=>null],
+            ['referencia'=>'2026-10-18','realizado'=>null,'programado'=>36.,'tendencia'=>null],
+        ];
+        $history = array_slice($points, 0, 4);
+        $forecast = CurvaSemanal::forecast($points, $history)['points'];
+
+        $this->assertNull($forecast[2]['tendencia']);
+        $this->assertSame(40., $forecast[3]['tendencia']);
+        $this->assertEqualsWithDelta(40. + 7 * ((10. / 3 + 20. / 7) / 2), $forecast[4]['tendencia'], 0.000001);
+        $this->assertSame(array_column($points, 'realizado'), array_column($forecast, 'realizado'));
+        $this->assertSame(array_column($points, 'programado'), array_column($forecast, 'programado'));
+
+        $flat = array_slice($points, 0, 2);
+        $flat[0]['realizado'] = $flat[1]['realizado'] = 20.;
+        $this->assertSame([null, null], array_column(CurvaSemanal::trend($flat), 'tendencia'));
+    }
+
+    public function testMechanicalForecastSkipsEmptyPeriodsAndRecomputesRetroactiveChanges(): void
+    {
+        $mechanical = $this->mechanical();
+        $classification = $mechanical->save($this->admin,$this->season,$this->area,[$this->orders[3]],'',0);
+        Access::table('Atividades')->getConnection()->execute(
+            'UPDATE mecanica_curva_versoes SET created=? WHERE id=?',
+            ['2026-10-19 12:00:00',$classification],
+        );
+        $season = Access::table('Entressafras')->get($this->season);
+        $season->data_fim = '2026-12-14';
+        Access::table('Entressafras')->saveOrFail($season);
+        $calendars = Access::table('CalendariosOperacionais');
+        $calendar = $calendars->find()->where(['area_fabrica_id'=>$this->area])->firstOrFail();
+        $calendar->data_fim = '2026-12-14';
+        $calendars->saveOrFail($calendar);
+        $firstWeek = $this->week;
+        $db = $calendars->getConnection();
+        $db->insert('evolucao_semanas',['entressafra_id'=>$this->season,'referencia'=>'2026-11-02']);
+        $this->week = (int)$db->execute('SELECT id FROM evolucao_semanas WHERE entressafra_id=? AND referencia=?',
+            [$this->season,'2026-11-02'])->fetch()[0];
+        $this->record($this->orders[3],48,1,'2026-11-02 12:00:00');
+        $this->record($this->orders[0],100,2,'2026-11-02 12:00:00');
+        $now = new \DateTimeImmutable('2026-11-17T12:00:00-03:00');
+        $read = fn($group,$cut) => (new CurvaSemanal())->report($this->season,$this->area,$now,$cut,'semanal',$group)['points'];
+        $next = static fn($points) => array_values(array_filter($points,fn($p)=>$p['realizado']===null))[0];
+        $before = $read('bombas','2026-11-16');
+        // No entries on 26 October, 9 or 16 November. 28 points in 14 days.
+        $this->assertSame(62.,$next($before)['tendencia']);
+        $reducers = $read('redutores','2026-11-16');
+        $this->assertNull($next($reducers)['tendencia']);
+        $this->week = $firstWeek;
+        $this->record($this->orders[3],34,2,'2026-11-17 12:00:00');
+        $this->assertSame($before,$read('bombas','2026-11-16'));
+        $live = $read('bombas',null);
+        $actual = array_filter($live,fn($p)=>$p['realizado']!==null);
+        $this->assertSame(48.,end($actual)['realizado']);
+        $this->assertSame(61.,$next($live)['tendencia']);
     }
 
     public function testCompletionForecastIsVisibleAndUsesTheSelectedHistoricalCutoff(): void
@@ -313,7 +375,7 @@ class CurvaSemanalTest extends TestCase
         $now = new \DateTimeImmutable('2026-11-25T12:00:00-03:00');
         $report = (new CurvaSemanal())->report($this->season, $this->area, $now, '2026-11-24', 'semanal');
         $this->assertSame(9.52, $report['latest']['realizado']);
-        $this->assertSame('2028-05-31', $report['conclusao_estimada']);
+        $this->assertSame('2029-12-03', $report['conclusao_estimada']);
         foreach ($this->orders as $order) {
             $this->record($order, 9.99, 2, '2026-11-25 12:00:00');
         }
@@ -329,7 +391,7 @@ class CurvaSemanalTest extends TestCase
         $this->get('/controle-pcm?exibicao=semanal&area_id='.$this->area.'&corte=2026-11-24');
         $this->assertResponseOk();
         $this->assertResponseContains('Previsão estimada de conclusão pela velocidade observada');
-        $this->assertResponseContains('31/05/2028');
+        $this->assertResponseContains('03/12/2029');
     }
 
     public function testSectorStartEndAndNotStartedAreIndependent(): void
@@ -489,7 +551,8 @@ class CurvaSemanalTest extends TestCase
     {
         $points=[['referencia'=>'2026-10-13','realizado'=>50,'tendencia'=>null],['referencia'=>'2026-10-20','realizado'=>80,'tendencia'=>null],['referencia'=>'2026-10-27','realizado'=>90,'tendencia'=>null],['referencia'=>'2026-11-03','realizado'=>null,'tendencia'=>null]];
         $trend=CurvaSemanal::trend($points);$this->assertSame(100.0,$trend[3]['tendencia']);$this->assertNull($trend[3]['realizado']);
-        $points[1]['realizado']=null;$this->assertSame($points,CurvaSemanal::trend($points));
+        $points[1]['realizado']=null;
+        $this->assertSame([null,null,90.,100.], array_column(CurvaSemanal::trend($points),'tendencia'));
     }
     public function testLegacyWeightsAreIgnoredAndPlanningDoesNotModifyOperationalData(): void
     {

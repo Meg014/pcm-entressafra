@@ -5,8 +5,7 @@ namespace App\Service;
 /** Tuesday closing, immutable snapshots and equal-weight physical evolution. No TOTVS access. */
 final class CurvaSemanal
 {
-    private const TREND_WEEKS = 6;
-    private const TREND_RECENT_SHARE = 0.3;
+    private const TREND_INTERVALS = 3;
 
     private function db() { return Access::table('EvolucaoVersoes')->getConnection(); }
     private static function date(string $value): \DateTimeImmutable
@@ -121,80 +120,88 @@ final class CurvaSemanal
             return $this->insert($actor,$season,$area,'curva_sem',$content,$reason??'Fechamento semanal idempotente.',$reference,(int)($prior['revisao_semanal']??0)+1);
         });
     }
-    /** Chronological accumulated positions. History may be weekly even when the chart is not. */
+    /** Chronological accumulated positions and optional observations for the same scope. */
     public static function trend(array $points, ?array $history = null): array
     {
         return self::forecast($points, $history)['points'];
     }
 
-    public static function forecast(array $points, ?array $history = null): array
+    public static function forecast(array $points, ?array $history = null, ?array $calendar = null): array
     {
+        foreach ($points as &$point) {
+            $point['tendencia'] = null;
+        }
+        unset($point);
         $result = ['points'=>$points, 'conclusao_estimada'=>null];
         $actual = array_filter($points, static fn($p) => $p['realizado'] !== null);
         if (!$actual) return $result;
         $anchor = end($actual);
-        $positionDate = static fn($p) => self::date(substr($p['data'] ?? $p['fim'] ?? $p['referencia'], 0, 10));
-        $recent = array_slice($history ?? array_values($actual), -(self::TREND_WEEKS + 1));
-        $historicalGain = 0.;
-        $historicalDays = 0.;
-        $weightedGain = 0.;
-        $weightedDays = 0.;
-        $intervals = 0;
-        for ($i = 1; $i < count($recent); $i++) {
-            $days = (int)$positionDate($recent[$i-1])->diff($positionDate($recent[$i]))->format('%r%a');
-            if ($days <= 0) continue;
-            $intervals++;
-            $weight = $intervals;
-            $gain = $recent[$i]['realizado'] - $recent[$i-1]['realizado'];
-            $historicalGain += $gain;
-            $historicalDays += $days;
-            $weightedGain += $weight * $gain;
-            $weightedDays += $weight * $days;
+        $date = static fn($p) => substr($p['data'] ?? $p['fim'] ?? $p['referencia'], 0, 10);
+        $start = $date($anchor);
+        $samples = array_values(array_filter($history ?? $actual,
+            static fn($p) => $p['realizado'] !== null && $date($p) <= $start));
+        $operatingDates = !empty($calendar['configurado']) ? $calendar['datas'] : null;
+        $duration = static function (string $from, string $to) use ($operatingDates): int {
+            if ($operatingDates === null) return (int)self::date($from)->diff(self::date($to))->format('%r%a');
+            return count(array_filter($operatingDates, static fn($day) => $from < $day && $day <= $to));
+        };
+
+        $observations = [];
+        foreach ($samples as $sample) {
+            $previous = $observations ? $observations[count($observations)-1] : null;
+            if ($previous && (float)$previous['realizado'] === (float)$sample['realizado']) continue;
+            $observations[] = $sample;
         }
-        if ($intervals < 2 && $anchor['realizado'] < 100) return $result;
-        $historicalDaily = $historicalDays > 0 ? $historicalGain / $historicalDays : 0.;
-        $recentDaily = $weightedDays > 0 ? $weightedGain / $weightedDays : 0.;
-        $daily = max(0., (1 - self::TREND_RECENT_SHARE) * $historicalDaily + self::TREND_RECENT_SHARE * $recentDaily);
-        $start = $positionDate($anchor);
-        if ($intervals >= 4 && $daily > 0 && $anchor['realizado'] < 100) {
-            $remainingDays = ceil((100. - $anchor['realizado']) / $daily);
-            if ($remainingDays <= $start->diff(self::date('9999-12-31'))->days) {
-                $result['conclusao_estimada'] = $start->modify("+{$remainingDays} days")->format('Y-m-d');
-            }
+
+        $rates = [];
+        for ($i = 1; $i < count($observations); $i++) {
+            $before = $observations[$i-1];
+            $after = $observations[$i];
+            $days = $duration($date($before), $date($after));
+            if ($days > 0) $rates[] = ($after['realizado'] - $before['realizado']) / $days;
         }
-        foreach ($points as &$point) {
-            $days = (int)$start->diff($positionDate($point))->format('%r%a');
-            if ($days >= 0) $point['tendencia'] = max(0., min(100., (float)$anchor['realizado'] + $days * $daily));
+        if (!$rates && $anchor['realizado'] < 100) return $result;
+        $recent = array_slice($rates, -self::TREND_INTERVALS);
+        $daily = $recent ? max(0., array_sum($recent) / count($recent)) : 0.;
+        foreach ($points as $i=>$point) {
+            $day = $date($point);
+            $result['points'][$i]['tendencia'] = $day < $start ? null :
+                min(100., max(0., (float)$anchor['realizado'] + $duration($start, $day) * $daily));
         }
-        unset($point);
-        $result['points'] = $points;
+        if (count($rates) >= 4 && $daily > 0 && $anchor['realizado'] < 100) {
+            $remaining = ceil((100. - $anchor['realizado']) / $daily);
+            $result['conclusao_estimada'] = self::completionDate($start, $remaining, $calendar);
+        }
         return $result;
     }
 
-    private function weeklyHistory(Evolucao $live, array $roster, string $start, string $end, string $asOf): array
+    /** Extrapolate the sector workweek beyond the displayed season when necessary. */
+    private static function completionDate(string $start, float $remaining, ?array $calendar): ?string
     {
-        $references = [];
-        foreach ($roster as $order) {
-            foreach ($live->history((int)$order['id']) as $record) {
-                if ($record['created'] <= $asOf && $record['referencia'] <= $end) {
-                    $references[$record['referencia']] = true;
+        $weekdays = array_unique($calendar['dias_semana'] ?? range(1, 7));
+        $excluded = array_unique($calendar['dias_excluidos'] ?? []);
+        $cursor = self::date($start);
+        $limit = self::date('9999-12-31');
+        while ($remaining > 0) {
+            // Skip complete workweeks, then account for closures inside that span.
+            $weeks = floor(($remaining - 1) / count($weekdays));
+            $days = max(1., $weeks * 7);
+            if ($days > $cursor->diff($limit)->days) return null;
+            $next = $cursor->modify("+{$days} days");
+            if ($weeks > 0) {
+                $remaining -= $weeks * count($weekdays);
+                foreach ($excluded as $day) {
+                    if ($cursor->format('Y-m-d') < $day && $day <= $next->format('Y-m-d') &&
+                        in_array((int)self::date($day)->format('N'), $weekdays, true)) $remaining++;
                 }
+            } elseif (in_array((int)$next->format('N'), $weekdays, true) && !in_array($next->format('Y-m-d'), $excluded, true)) {
+                $remaining--;
             }
+            $cursor = $next;
         }
-        if (count($references) < 2) return [];
-        $first = max($start, min(array_keys($references)));
-        $samples = [];
-        for ($i = self::TREND_WEEKS; $i >= 0; $i--) {
-            $date = self::date($end)->modify('-'.($i * 7).' days')->format('Y-m-d');
-            if ($date < $first) continue;
-            $sum = 0.;
-            foreach ($roster as $order) {
-                $sum += $live->state((int)$order['id'], $date, $asOf)['percentual'];
-            }
-            $samples[] = ['referencia'=>$date, 'realizado'=>$sum / count($roster)];
-        }
-        return $samples;
+        return $cursor->format('Y-m-d');
     }
+
     public function automaticCalendar(int $season,int $area): array
     {
         $row=Access::table('Entressafras')->get($season);PeriodoContexto::season($season);
@@ -233,7 +240,7 @@ final class CurvaSemanal
         $currentRoster=$this->db()->execute('SELECT a.id,a.created FROM atividades a LEFT JOIN cadernos c ON c.id=a.caderno_id WHERE '.$where,$params)->fetchAll('assoc');
         $asOf=($now??new \DateTimeImmutable('now'))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
         if($cutoff!==null){$asOf=self::date($cutoff)->setTime(23,59,59)->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');$currentRoster=array_values(array_filter($currentRoster,fn($order)=>$order['created']<=$asOf));}
-        $points=[];$latest=null;$due=[];$realized=[];
+        $points=[];$latest=null;$due=[];$realized=[];$history=[];
         foreach($weeks as $week){
             $snapshot=isset($closed[$week['referencia']])&&$week['referencia']<=$today?json_decode($closed[$week['referencia']]['conteudo'],true,512,JSON_THROW_ON_ERROR):null;
             $position=ProgramacaoAutomatica::position($calendar,$week['fim']);
@@ -247,13 +254,20 @@ final class CurvaSemanal
                 $roster=$currentRoster;
                 $published=array_column($snapshot['ordens']??[],null,'id');
                 $reference=min($week['fim'],$today);
+                $observedOn=null;
                 $sum=0.;foreach($roster as $order){
                     $record=null;foreach($live->history((int)$order['id']) as $r)if($r['referencia']<=$reference&&$r['created']<=$asOf)$record=$r;
                     $sum+=(float)($record['percentual']??0);
+                    if ($record && $record['referencia'] >= $week['inicio']) {
+                        $observedOn = max($observedOn, $record['referencia']);
+                    }
                     if($snapshot&&(!isset($published[$order['id']])||(int)($record['id']??0)!==(int)($published[$order['id']]['registro_id']??0)))$point['revisao_pendente']=true;
                 }
                 if($snapshot&&count($published)!==count($roster))$point['revisao_pendente']=true;
                 $point['quantidade']=count($roster);$point['realizado']=$roster?$sum/count($roster):null;
+                if ($observedOn !== null) {
+                    $history[] = ['referencia'=>$observedOn, 'realizado'=>$point['realizado']];
+                }
                 if(!$snapshot)$point['programado_apurado']=ProgramacaoAutomatica::position($calendar,$reference)['programado'];
                 $point['data']=$reference.'T23:59:59';
                 if($reference<$week['fim'])$point['programado']=ProgramacaoAutomatica::position($calendar,$reference)['programado'];
@@ -271,8 +285,7 @@ final class CurvaSemanal
             foreach($currentRoster as $order)$sum+=$live->state((int)$order['id'],$previous,$asOf)['percentual'];
             $latest['evolucao_semanal']=$currentRoster?$latest['realizado']-$sum/count($currentRoster):null;
         }
-        $history = $latest ? $this->weeklyHistory($live, $currentRoster, $start, min($today, $end), $asOf) : [];
-        $forecast = self::forecast($points, $history);
+        $forecast = self::forecast($points, $history, $calendar);
         return $forecast + ['group'=>$group,'group_count'=>count($currentRoster),'cutoff'=>$cutoff,'mode'=>$mode,'not_started'=>$today<$start,'operational_start'=>$start,'latest'=>$latest,'due'=>$due,'plans'=>$plans,'targets'=>[],'base'=>0,'versions'=>$versions,'days'=>$this->operatingDays($season,$area,min($today,$end)),'automatic'=>ProgramacaoAutomatica::metadata($calendar,min($today,$end)),'programmed_graph'=>ProgramacaoAutomatica::curve($calendar,$start,$end),'graph_start'=>$start.'T00:00:00','graph_end'=>$end.'T23:59:59'];
     }
     public function calendar(int $season,int $area): ?array
