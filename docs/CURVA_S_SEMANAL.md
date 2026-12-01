@@ -42,7 +42,7 @@ O gráfico separa:
 
 - **Programado:** azul-escuro; metas cadastradas e, para semanas consolidadas, o valor preservado na versão do fechamento.
 - **Realizado:** verde; somente posições consolidadas. Períodos ainda não apurados ficam vazios.
-- **Tendência** em laranja tracejado. A estimativa parte do último realizado e usa a velocidade semanal observada no setor. Consulte a [regra de cálculo e a comparação com a fórmula anterior](curva-s-tendencia.md).
+- **Tendência (vantagem atual)** em laranja tracejado. Começa no último Realizado e acompanha a curva Programada mantendo a diferença entre ambos. Consulte a [regra de cálculo](curva-s-tendencia.md).
 
 ## Comando e futuro agendamento
 

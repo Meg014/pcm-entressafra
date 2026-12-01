@@ -161,6 +161,7 @@ class EvolucaoTest extends TestCase
         $this->assertSame(80.0,$r['realizado']);$this->assertSame(2,$r['counts']['total']);$this->assertNotNull($r['programado']);
         $this->assertSame(55.0,Evolucao::weighted([1=>50,2=>100,3=>0],[1=>40,2=>35,3=>25]));
         $filtered=$this->service->report($this->season,[$this->service->activities($this->season)[0]],'2026-09-07');$this->assertNull($filtered['programado']);$this->assertSame(50.0,$filtered['realizado']);
+        $this->assertSame([],array_values(array_filter(array_column($filtered['points'],'tendencia'),static fn($value)=>$value!==null)));
     }
     public function testApprovalIsAdminOnlyAndMissingWeightsCannotBeApproved(): void
     {
@@ -220,18 +221,18 @@ class EvolucaoTest extends TestCase
             $sheet->setCellValue('B2','=1+1');(new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($file);$this->expectException(\DomainException::class);(new EvolucaoExcel())->read($file,'pesos');
         }finally{unlink($file);$book->disconnectWorksheets();}
     }
-    public function testTrendUsesObservedHistoryAndDoesNotReplaceTargets(): void
+    public function testTrendNeedsProgrammedCurveAndDoesNotReplaceTargets(): void
     {
         $this->service->version($this->admin,$this->season,'pesos','Pesos',array_fill_keys($this->activities,1),true);
         $this->save('2026-09-07',10);$this->save('2026-09-14',50);
         $r=$this->service->report($this->season,$this->service->activities($this->season),'2026-09-14');
         $this->assertNull($r['programado']);
         $future=array_values(array_filter($r['points'],fn($p)=>$p['referencia']==='2026-09-21'))[0];
-        $this->assertNull($future['realizado']);$this->assertSame(45.,$future['tendencia']);
+        $this->assertNull($future['realizado']);$this->assertNull($future['tendencia']);
         $this->save('2026-09-21',70);
         $r=$this->service->report($this->season,$this->service->activities($this->season),'2026-09-21');
         $future=array_values(array_filter($r['points'],fn($p)=>$p['referencia']==='2026-09-28'))[0];
-        $this->assertSame(50.,$future['tendencia']);
+        $this->assertNull($future['tendencia']);
     }
     public function testIdempotencyPayloadReuseIsRejected(): void
     {

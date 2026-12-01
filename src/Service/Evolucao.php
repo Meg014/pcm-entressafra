@@ -205,10 +205,6 @@ final class Evolucao
             $points[]=['simples'=>$date<=$reference&&$values?round(array_sum($values)/count($values),4):null,'referencia'=>$date,'programado'=>$scopedCalendars?($allPlanned?self::weighted($planned,$weights):null):($targets[$date]??null),'realizado'=>$date<=$reference?self::weighted($values,$weights):null,'tendencia'=>null];
         }
         $past=array_values(array_filter($points,fn($p)=>$p['referencia']<=$reference && $p['realizado']!==null));
-        $observed=array_values(array_filter($past,function($p)use($activities,$asOf) {
-            foreach($activities as $a) { if (!$this->state((int)$a['id'],$p['referencia'],$asOf)['pendente']) { return true; } } return false;
-        }));
-        $points = CurvaSemanal::trend($points, $observed);
         $last=$past?end($past):null; $previous=count($past)>1?$past[count($past)-2]:null;
         $actual=$last['realizado']??null; $target=$scopedCalendars?($last['programado']??null):($targets[$reference]??null);
         // The approved plan is for the complete season, never silently reused as a sector target.
@@ -216,6 +212,7 @@ final class Evolucao
         if ($asOf!==null) { $whole=array_values(array_filter($whole,fn($a)=>$a['created']<=$asOf)); }
         $full=count($activities)===count($whole);
         if (!$full && !$scopedCalendars) { $target=null; foreach($points as &$p) { $p['programado']=null; } unset($p); }
+        $points=CurvaSemanal::trend($points);
         $groups=['setores'=>[],'cadernos'=>[]];
         foreach($details as $a) {
             foreach(['setores'=>['setor_executante_id','setor_nome'],'cadernos'=>['caderno_id','caderno_nome']] as $type=>[$id,$label]) {
