@@ -467,8 +467,8 @@ class EtapaDoisTest extends TestCase
     }
     public function testEmployeeStatusesCannotBeForgedByFrontend(): void
     {
-        foreach(['D','A','X'] as $status) {
-            $lookup=new \App\Integration\Totvs\Employees(fn($sql)=>$sql===\App\Integration\Totvs\Queries::EMPLOYEE_DUPLICATES?[]:[['RA_NOME'=>'Nome teste','RA_MAT'=>'000123','elegiveis'=>1,'RA_CODFUNC'=>'00123','RA_SITFOLH'=>$status,'RA_FILIAL'=>'01','R_E_C_N_O_'=>123]]);
+        foreach(['D','D '] as $status) {
+            $lookup=new \App\Integration\Totvs\Employees(fn($sql)=>$sql===\App\Integration\Totvs\Queries::EMPLOYEE_DUPLICATES?[]:[['empresa'=>'010','RA_NOME'=>'Nome teste','RA_MAT'=>'000123','elegiveis'=>1,'RA_CODFUNC'=>'00123','RA_SITFOLH'=>$status,'RA_FILIAL'=>'01','R_E_C_N_O_'=>123]]);
             $people=$lookup->search('Nome');
             $this->assertSame([],$people);
             $gateway=$this->createMock(\App\Integration\Totvs\GatewayInterface::class);
@@ -480,7 +480,7 @@ class EtapaDoisTest extends TestCase
     }
     public function testConfirmedEmployeeMapperIntegratesWithGlobalConflict(): void
     {
-        $lookup=new \App\Integration\Totvs\Employees(fn($sql)=>$sql===\App\Integration\Totvs\Queries::EMPLOYEE_DUPLICATES?[]:[['RA_NOME'=>'Nome teste','RA_MAT'=>'000123','elegiveis'=>1,'RA_CODFUNC'=>'00123','RA_SITFOLH'=>'F','RA_FILIAL'=>'01','R_E_C_N_O_'=>123]]);
+        $lookup=new \App\Integration\Totvs\Employees(fn($sql)=>$sql===\App\Integration\Totvs\Queries::EMPLOYEE_DUPLICATES?[]:[['empresa'=>'010','RA_NOME'=>'Nome teste','RA_MAT'=>'000123','elegiveis'=>1,'RA_CODFUNC'=>'00123','RA_SITFOLH'=>'F','RA_FILIAL'=>'01','R_E_C_N_O_'=>123]]);
         $person=$lookup->search('Nome')[0];
         $gateway=$this->createMock(\App\Integration\Totvs\GatewayInterface::class);
         $gateway->method('employee')->willReturnCallback(fn($key)=>$lookup->find($key));
@@ -492,13 +492,37 @@ class EtapaDoisTest extends TestCase
         $input['atividade_id']=$this->activities[1];
         $this->expectException(ConflictException::class); $service->save($this->pcm,$input);
     }
+    public function testSameRegistrationCanRecordSameHoursInBothCompanies(): void
+    {
+        $base = ['RA_MAT'=>'000380', 'RA_NOME'=>'EDVALDO JOSE DA SILVA', 'RA_CODFUNC'=>'00038', 'RA_SITFOLH'=>'', 'elegiveis'=>1];
+        $people = new \App\Integration\Totvs\Employees(fn($sql, $params) =>
+            isset($params['empresa']) ? [$base + ['empresa'=>$params['empresa']]] :
+                [$base + ['empresa'=>'040'], $base + ['empresa'=>'010']]);
+        [$other, $original] = $people->search('000380');
+        $gateway = $this->createMock(\App\Integration\Totvs\GatewayInterface::class);
+        $gateway->method('employee')->willReturnCallback([$people, 'find']);
+        $service = new TimeEntries($gateway);
+        $input = $this->input();
+        $input['funcionario_chave'] = $other['chave'];
+        $table = Access::table('Apontamentos');
+        $first = $table->get($service->save($this->admin, $input));
+        $this->assertSame('040', json_decode($first->snapshot, true)['funcionario']['empresa']);
+        $input['funcionario_chave'] = $original['chave'];
+        $second = $table->get($service->save($this->admin, $input));
+        $this->assertSame('000380', $second->funcionario_chave);
+        $this->assertSame($first->funcionario_matricula, $second->funcionario_matricula);
+        $this->assertNotSame($first->funcionario_chave, $second->funcionario_chave);
+        $this->assertSame($first->snapshot, $table->get($first->id)->snapshot);
+        $this->expectException(ConflictException::class);
+        $service->save($this->admin, $input);
+    }
     public function testCompactEmployeeFormAndCorrectionKeepServerConfirmedSnapshot(): void
     {
         $this->get('/apontamentos/add'); $this->assertResponseOk();
         $this->assertResponseContains('id="row-0-funcionario-resumo"');
         $this->assertResponseContains('id="row-0-funcionario-chave"');
         foreach (['funcionario_exibicao_','Nome cadastral','Código da função','id="funcionario-nome"','id="funcionario-matricula"','id="funcionario-funcao"','id="funcionario-situacao"'] as $removed) { $this->assertResponseNotContains($removed); }
-        $lookup=new \App\Integration\Totvs\Employees(fn()=>[['RA_NOME'=>'Pessoa confirmada','RA_MAT'=>'000123','RA_CODFUNC'=>'00123','RA_SITFOLH'=>'F','elegiveis'=>1]]);
+        $lookup=new \App\Integration\Totvs\Employees(fn()=>[['empresa'=>'010','RA_NOME'=>'Pessoa confirmada','RA_MAT'=>'000123','RA_CODFUNC'=>'00123','RA_SITFOLH'=>'F','elegiveis'=>1]]);
         $gateway=$this->createMock(\App\Integration\Totvs\GatewayInterface::class);
         $gateway->method('employee')->willReturnCallback(fn($key)=>$lookup->find($key));
         $input=$this->input(); $input['funcionario_chave']='000123';
@@ -646,8 +670,8 @@ class EtapaDoisTest extends TestCase
     {
         $gateway=$this->createMock(\App\Integration\Totvs\GatewayInterface::class);
         $lookup=new \App\Integration\Totvs\Employees(fn()=>[
-            ['RA_NOME'=>'Nome teste','RA_MAT'=>'000123','RA_CODFUNC'=>'00001','RA_SITFOLH'=>'','elegiveis'=>1],
-            ['RA_NOME'=>'Nome teste','RA_MAT'=>'000124','RA_CODFUNC'=>'00002','RA_SITFOLH'=>'F','elegiveis'=>1],
+            ['empresa'=>'010','RA_NOME'=>'Nome teste','RA_MAT'=>'000123','RA_CODFUNC'=>'00001','RA_SITFOLH'=>'','elegiveis'=>1],
+            ['empresa'=>'010','RA_NOME'=>'Nome teste','RA_MAT'=>'000124','RA_CODFUNC'=>'00002','RA_SITFOLH'=>'F','elegiveis'=>1],
         ]);
         $gateway->expects($this->once())->method('employees')->with('Maria')->willReturn($lookup->search('Maria'));
         $this->mockService(\App\Integration\Totvs\GatewayInterface::class,fn()=>$gateway);
@@ -663,7 +687,7 @@ class EtapaDoisTest extends TestCase
     {
         $oldId=$this->entries->save($this->admin,$this->input());
         $old=Access::table('Apontamentos')->get($oldId)->toArray();
-        $lookup=new \App\Integration\Totvs\Employees(fn($sql)=>$sql===\App\Integration\Totvs\Queries::EMPLOYEE_DUPLICATES?[]:[['RA_NOME'=>'Nome teste','RA_MAT'=>'000123','elegiveis'=>1,'RA_CODFUNC'=>'00123','RA_SITFOLH'=>'']]);
+        $lookup=new \App\Integration\Totvs\Employees(fn($sql)=>$sql===\App\Integration\Totvs\Queries::EMPLOYEE_DUPLICATES?[]:[['empresa'=>'010','RA_NOME'=>'Nome teste','RA_MAT'=>'000123','elegiveis'=>1,'RA_CODFUNC'=>'00123','RA_SITFOLH'=>'']]);
         $gateway=$this->createMock(\App\Integration\Totvs\GatewayInterface::class);
         $gateway->method('employee')->willReturnCallback(fn($key)=>$lookup->find($key));
         $data=$this->input('2026-10-22T07:00','2026-10-22T11:00'); $data['funcionario_chave']='000123';
@@ -680,7 +704,7 @@ class EtapaDoisTest extends TestCase
     }
     public function testUniqueEmployeeSavesDespiteOtherDuplicatesAndKeepsGlobalLock(): void
     {
-        $normal=['RA_NOME'=>'Nome teste','RA_MAT'=>'000123','RA_CODFUNC'=>'00123','RA_SITFOLH'=>'','elegiveis'=>1];
+        $normal=['empresa'=>'010','RA_NOME'=>'Nome teste','RA_MAT'=>'000123','RA_CODFUNC'=>'00123','RA_SITFOLH'=>'','elegiveis'=>1];
         $duplicate=$normal; $duplicate['RA_MAT']='000124'; $duplicate['elegiveis']=2;
         $lookup=new \App\Integration\Totvs\Employees(function($sql,$params) use($normal,$duplicate) {
             if($sql===\App\Integration\Totvs\Queries::EMPLOYEE_SEARCH) { return [$normal,$duplicate,$duplicate]; }

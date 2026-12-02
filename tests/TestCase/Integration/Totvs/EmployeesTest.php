@@ -17,13 +17,13 @@ class EmployeesTest extends TestCase
     private function lookup(\Closure $reader): Employees
     { return new Employees(fn($sql,$params)=>$sql===Queries::EMPLOYEE_DUPLICATES?[]:$reader($sql,$params)); }
     private function row(string $status = ''): array
-    { return ['RA_NOME'=>'Nome de teste  ','RA_MAT'=>'000123','RA_CODFUNC'=>'00123','RA_SITFOLH'=>$status,'elegiveis'=>in_array(trim($status), ['', 'F'], true)?1:0]; }
+    { return ['empresa'=>'010','RA_NOME'=>'Nome de teste  ','RA_MAT'=>'000123','RA_CODFUNC'=>'00123','RA_SITFOLH'=>$status,'elegiveis'=>trim($status) === 'D' ? 0 : 1]; }
     public function testSearchByPartialNameOrNumberPreservesIdentity(): void
     {
         foreach (['Nome','001'] as $term) {
             $lookup=$this->lookup(function($sql,$params) use($term) {
                 $this->assertSame(Queries::EMPLOYEE_SEARCH,$sql);
-                $this->assertSame(['nome'=>'%'.$term.'%','matricula'=>'%'.$term.'%'],$params);
+                $this->assertSame(['nome'=>'%'.$term.'%','matricula'=>'%'.$term.'%','numero_exato'=>$term,'nome_exato'=>$term],$params);
                 return [$this->row()];
             });
             $person=$lookup->search($term)[0];
@@ -32,7 +32,7 @@ class EmployeesTest extends TestCase
             $this->assertTrue($person['ativo']); $this->assertSame('RA_NOME',$person['origem_nome']);
             $confirmed=($this->lookup(function($sql,$params) {
                 $this->assertSame(Queries::EMPLOYEE_DETAIL,$sql);
-                $this->assertSame(['matricula'=>'000123'],$params);
+                $this->assertSame(['empresa'=>'010','matricula'=>'000123'],$params);
                 return [$this->row()];
             }))->find($person['chave']);
             $this->assertSame($person,$confirmed);
@@ -48,25 +48,28 @@ class EmployeesTest extends TestCase
         $this->assertNotSame($people[0]['chave'],$people[1]['chave']);
         $this->assertNotSame(Employees::key('000123'),Employees::key('000124'));
     }
-    public static function statuses(): array { return [['',true,'NORMAL'],['F',true,'FÉRIAS'],['D',false,'Situação cadastral: D'],['A',false,'Situação cadastral: A'],['X',false,'Situação cadastral: X']]; }
+    public static function statuses(): array { return [['',true,'NORMAL'],['F',true,'FÉRIAS'],['D',false,'Situação cadastral: D'],['A',true,'AFASTADO'],['X',true,'Situação cadastral: X']]; }
     #[DataProvider('statuses')]
-    public function testNormalAndVacationAreEligible(string $status,bool $eligible,string $label): void
+    public function testEligibilityFollowsPayrollStatus(string $status,bool $eligible,string $label): void
     {
         $people=($this->lookup(fn()=>[$this->row($status)]))->search('Nome');
-        if (!in_array($status,['','F'],true)) { $this->assertSame([],$people); return; }
+        if (!$eligible) { $this->assertSame([],$people); return; }
         $person=$people[0];
         $this->assertSame($eligible,$person['ativo']); $this->assertSame($label,$person['situacao']);
     }
     public function testSqlFiltersSituationsBeforeLimitForBothNameAndNumber(): void
     {
-        $this->assertStringContainsString("WHERE LTRIM(RTRIM(s.RA_SITFOLH)) IN ('', 'F') AND (UPPER(s.RA_NOME) LIKE UPPER(:nome) OR UPPER(s.RA_MAT) LIKE UPPER(:matricula))",Queries::EMPLOYEE_SEARCH);
-        $this->assertStringContainsString("LTRIM(RTRIM(e.RA_SITFOLH)) IN ('', 'F')",Queries::EMPLOYEE_SEARCH);
-        $this->assertStringContainsString("LTRIM(RTRIM(RA_SITFOLH)) IN ('', 'F')",Queries::EMPLOYEE_DETAIL);
+        foreach ([Queries::EMPLOYEE_SEARCH, Queries::EMPLOYEE_DETAIL] as $sql) {
+            $this->assertStringContainsString("ISNULL(LTRIM(RTRIM(RA_SITFOLH)), '') <> 'D'", $sql);
+            $this->assertStringContainsString('SELECT DISTINCT empresa', $sql);
+            $this->assertStringContainsString('DADOSP12.dbo.SRA040', $sql);
+        }
+        $this->assertStringContainsString('PARTITION BY empresa, RA_MAT', Queries::EMPLOYEE_SEARCH);
     }
     public function testBackendFiltersUnapprovedSituationsBeforeApplyingLimit(): void
     {
         $rows=array_fill(0,21,$this->row('D'));
-        $rows[]=$this->row('A'); $rows[]=$this->row('X');
+        $rows[]=$this->row('D ');
         $rows[]=$this->row(' '); $rows[count($rows)-1]['elegiveis']=1;
         $rows[]=$this->row('F ');
         foreach (['Nome','000123'] as $term) {
@@ -103,6 +106,15 @@ class EmployeesTest extends TestCase
         foreach(['Nome digitado','','sra020:AAAA'] as $key) {
             try { $lookup->find($key); $this->fail('Chave inválida aceita.'); } catch(\DomainException) { $this->assertTrue(true); }
         }
+    }
+    public function testSelectionCannotFallBackToAnotherCompany(): void
+    {
+        $lookup = $this->lookup(function ($sql, $params) {
+            $this->assertSame(['empresa'=>'040', 'matricula'=>'000123'], $params);
+            return [$this->row()]; // A resposta contém apenas a empresa 010.
+        });
+        $this->expectException(\DomainException::class);
+        $lookup->find('SRA040:000123');
     }
     public function testMissingOrAmbiguousDetailIsRejected(): void
     {
@@ -146,7 +158,7 @@ class EmployeesTest extends TestCase
         $lookup=new Employees(function($sql,$params) use($unique,$duplicate,$vacation) {
             $this->assertNotSame(Queries::EMPLOYEE_DUPLICATES,$sql);
             if($sql===Queries::EMPLOYEE_SEARCH) { return [$unique,$duplicate,$duplicate,$vacation]; }
-            $this->assertSame(['matricula'=>'000123'],$params); return [$unique];
+            $this->assertSame(['empresa'=>'010','matricula'=>'000123'],$params); return [$unique];
         });
         $people=$lookup->search('Nome');
         $this->assertTrue($people[0]['ativo']); $this->assertNull($people[0]['bloqueio']);

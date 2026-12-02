@@ -51,12 +51,14 @@ class InsumosMelhoriasTest extends TestCase
     }
     private function filtered(array $filters): array {return InsumosConsulta::query(Access::actor($this->admin),InsumosConsulta::filters($filters))->all()->extract('id')->toList();}
 
-    public function testVacationEmployeeCanBeSelectedSavedAndEdited(): void
+    #[\PHPUnit\Framework\Attributes\TestWith(['010', '001147'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['040', 'SRA040:001147'])]
+    public function testVacationEmployeeCanBeSelectedSavedAndEdited(string $company, string $key): void
     {
         $source = new \App\Integration\Totvs\Employees(fn() => [[
-            'RA_MAT'=>'000123', 'RA_NOME'=>'Pessoa em férias', 'RA_CODFUNC'=>'01', 'RA_SITFOLH'=>'F', 'elegiveis'=>1,
+            'empresa'=>$company, 'RA_MAT'=>'001147', 'RA_NOME'=>'JEFERSON OTAVIO DA S DE LIMA', 'RA_CODFUNC'=>'01', 'RA_SITFOLH'=>'F', 'elegiveis'=>1,
         ]]);
-        $person = $source->search('000123')[0];
+        $person = $source->search('001147')[0];
         $gateway = $this->createMock(\App\Integration\Totvs\GatewayInterface::class);
         $gateway->method('order')->willReturnCallback([new FakeTotvs(), 'order']);
         $gateway->method('employee')->willReturnCallback([$source, 'find']);
@@ -68,7 +70,9 @@ class InsumosMelhoriasTest extends TestCase
         (new InsumosEdicao())->edit($this->admin, $id, $this->changes($id));
         $after = Access::table('Insumos')->get($id);
         $this->assertSame('kg', $after->unidade);
-        $this->assertSame('000123', $after->funcionario_matricula);
+        $this->assertSame('001147', $after->funcionario_matricula);
+        $this->assertSame($key, $after->funcionario_chave);
+        $this->assertSame($company, json_decode($after->snapshot, true)['funcionario']['empresa']);
         $this->assertSame($before->snapshot, $after->snapshot);
     }
 

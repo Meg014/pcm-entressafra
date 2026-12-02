@@ -31,18 +31,40 @@ final class Employees
         $number = rtrim((string)$row['RA_MAT'], ' ');
         $name = rtrim((string)$row['RA_NOME'], ' '); $status = trim((string)$row['RA_SITFOLH']);
         if (trim($name) === '') { throw new \DomainException('Funcionário sem nome no cadastro.'); }
-        $eligible=$unique && in_array($status, ['', 'F'], true) && $number!=='';
-        return ['chave'=>$eligible ? self::key($number) : '', 'nome'=>$name, 'matricula'=>$number, 'filial'=>'', 'filial_consultada'=>false, 'vinculo'=>$number, 'identificacao'=>'matricula_010', 'funcao'=>rtrim((string)$row['RA_CODFUNC'], ' '), 'situacao_codigo'=>$status, 'situacao'=>match($status) { ''=>'NORMAL', 'F'=>'FÉRIAS', default=>'Situação cadastral: ' . $status }, 'ativo'=>$eligible, 'bloqueio'=>$unique ? null : self::AMBIGUOUS, 'empresa'=>'010', 'origem_nome'=>'RA_NOME'];
+        $company = $row['empresa'] ?? null;
+        if (!in_array($company, ['010', '040'], true)) { throw new \DomainException('Empresa do funcionário não confirmada.'); }
+        $eligible = $unique && $status !== 'D' && $number !== '';
+        // A chave sem prefixo identifica a SRA010 desde os primeiros apontamentos.
+        $key = $eligible ? ($company === '040' ? 'SRA040:' : '') . self::key($number) : '';
+        return [
+            'chave' => $key,
+            'nome' => $name,
+            'matricula' => $number,
+            'filial' => '',
+            'filial_consultada' => false,
+            'vinculo' => $key,
+            'identificacao' => 'matricula_' . $company,
+            'funcao' => rtrim((string)$row['RA_CODFUNC'], ' '),
+            'situacao_codigo' => $status,
+            'situacao' => match ($status) {
+                '' => 'NORMAL', 'F' => 'FÉRIAS', 'A' => 'AFASTADO',
+                default => 'Situação cadastral: ' . $status,
+            },
+            'ativo' => $eligible,
+            'bloqueio' => $unique ? null : self::AMBIGUOUS,
+            'empresa' => $company,
+            'origem_nome' => 'RA_NOME',
+        ];
     }
     public function search(string $term): array
     {
         $term = trim($term);
         if (mb_strlen($term, 'UTF-8') < 2 || mb_strlen($term, 'UTF-8') > 60) { throw new \DomainException('Digite de 2 a 60 caracteres para pesquisar.'); }
         $pattern = '%' . strtr($term, ['['=>'[[]', '%'=>'[%]', '_'=>'[_]']) . '%';
-        $rows = $this->read(Queries::EMPLOYEE_SEARCH, ['nome'=>$pattern,'matricula'=>$pattern]);
+        $rows = $this->read(Queries::EMPLOYEE_SEARCH, ['nome'=>$pattern,'matricula'=>$pattern,'numero_exato'=>$term,'nome_exato'=>$term]);
         // Defense in depth: never expose situations outside the autocomplete policy.
         $rows = array_values(array_filter($rows, static fn(array $row): bool =>
-            isset($row['RA_SITFOLH']) && in_array(trim((string)$row['RA_SITFOLH']), ['', 'F'], true)));
+            isset($row['RA_SITFOLH']) && trim((string)$row['RA_SITFOLH']) !== 'D'));
         return array_map(function(array $row): array {
             if (!isset($row['elegiveis']) || !preg_match('/^[0-9]+$/D',(string)$row['elegiveis'])) { throw new \DomainException('Não foi possível confirmar a unicidade da matrícula.'); }
             $person=$this->map($row,(int)$row['elegiveis']===1);
@@ -52,8 +74,9 @@ final class Employees
     }
     public function find(string $key): array
     {
-        self::key($key);
-        $rows = $this->read(Queries::EMPLOYEE_DETAIL, ['matricula'=>$key]);
+        $company = str_starts_with($key, 'SRA040:') ? '040' : '010';
+        $number = self::key($company === '040' ? substr($key, 7) : $key);
+        $rows = $this->read(Queries::EMPLOYEE_DETAIL, ['empresa'=>$company,'matricula'=>$number]);
         if (count($rows)>1) { throw new \DomainException(self::AMBIGUOUS); }
         if (count($rows)!==1) { throw new \DomainException('Funcionário inexistente ou está fora das situações permitidas. Selecione novamente.'); }
         $person = $this->map($rows[0],true);

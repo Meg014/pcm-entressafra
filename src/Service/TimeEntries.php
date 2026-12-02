@@ -139,7 +139,13 @@ final class TimeEntries
                         if (!isset($employee[$field]) || !is_string($employee[$field]) || ($field !== 'filial' && trim($employee[$field]) === '') || strlen($employee[$field]) > ($field === 'matricula' || $field === 'filial' ? 100 : 255)) { throw new \DomainException('Identificação do funcionário incompleta ou ambígua.'); }
                     }
                     if ($employee['chave'] !== ($input['funcionario_chave'] ?? null) || ($employee['ativo'] ?? false) !== true) { throw new \DomainException('Funcionário não apto para novo apontamento.'); }
-                    if (($employee['identificacao']??'')==='matricula_010' && $table->find()->where(['cancelado'=>false,'funcionario_chave <> funcionario_matricula'])->count()>0) { throw new \DomainException('Há apontamentos ativos com a identificação anterior. Solicite análise do histórico antes de habilitar novas matrículas; nenhum registro foi alterado.'); }
+                    if (($employee['identificacao'] ?? '') === 'matricula_010' && $table->exists([
+                        'cancelado' => false,
+                        'funcionario_chave <> funcionario_matricula',
+                        "funcionario_chave <> ('SRA040:' || funcionario_matricula)",
+                    ])) {
+                        throw new \DomainException('Há apontamentos ativos com a identificação anterior. Solicite análise do histórico antes de habilitar novas matrículas; nenhum registro foi alterado.');
+                    }
                     $sector = $activity->setor_executante_id?Access::table('Setores')->get($activity->setor_executante_id):null;
                     $season = Access::table('Entressafras')->get($activity->entressafra_id);
                     $snapshot = ['funcionario' => $employee, 'os_numero' => $activity->os_numero, 'os_filial' => $activity->os_filial, 'os_chave' => $activity->os_chave, 'servico' => $activity->servico, 'bem' => $activity->bem, 'setor_id' => $sector?->id, 'setor_nome' => $sector?->nome??'Pendente de conferência pelo PCM','area_executante_totvs'=>$activity->area_executante_totvs,'area_fisica_referencia'=>$notebook?->area_fisica, 'caderno_id' => $notebook?->id, 'caderno_nome' => ($notebook?->nome??'Sem caderno'), 'entressafra_id' => $season->id, 'entressafra_nome' => $season->nome];
