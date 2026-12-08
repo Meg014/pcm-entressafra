@@ -161,6 +161,29 @@ class EtapaDoisTest extends TestCase
         $this->assertSame('2026-10-21 10:00:00',$row->inicio->format('Y-m-d H:i:s'));
         $this->assertSame(1,Access::table('Auditorias')->find()->where(['apontamento_id'=>$id])->count());
     }
+    public function testHistoricalEmployeeSectorSurvivesTransfer(): void
+    {
+        $person = (new FakeTotvs())->employee('pessoa-1');
+        $gateway = $this->createMock(\App\Integration\Totvs\GatewayInterface::class);
+        $gateway->expects($this->exactly(2))->method('employee')->willReturnOnConsecutiveCalls(
+            $person + ['centro_custo'=>'001', 'centro_custo_descricao'=>'Oficina teste'],
+            $person + ['centro_custo'=>'002', 'centro_custo_descricao'=>''],
+        );
+        $entries = new TimeEntries($gateway);
+        $id = $entries->save($this->responsavel, $this->input());
+        $entries->save($this->responsavel, $this->input('2026-10-22T07:00', '2026-10-22T11:00'));
+        $this->entries->save($this->responsavel, $this->input('2026-10-23T07:00', '2026-10-23T11:00'));
+        $saved = json_decode(Access::table('Apontamentos')->get($id)->snapshot, true)['funcionario'];
+        $this->assertSame('001', $saved['centro_custo']);
+        $this->assertSame('Oficina teste', $saved['centro_custo_descricao']);
+        foreach (['/apontamentos', '/fila-pcm/os/'.$this->activities[0]] as $path) {
+            $this->get($path);
+            $this->assertResponseOk();
+            foreach (['Setor do funcionário', 'Oficina teste', '<td>002</td>', 'Setor não informado'] as $label) {
+                $this->assertResponseContains($label);
+            }
+        }
+    }
     public static function overlapping(): array
     { return [['07:00','11:00'],['09:00','12:00'],['06:00','08:00'],['08:00','10:00'],['06:00','12:00']]; }
     #[DataProvider('overlapping')]

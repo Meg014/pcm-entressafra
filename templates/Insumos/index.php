@@ -8,17 +8,17 @@
 <div class="col-sm-8 col-lg-3"><?= $this->Form->control('material',['label'=>'Material','type'=>'text','maxlength'=>500,'value'=>$filters['material'],'class'=>'form-control']) ?></div>
 <div class="col-lg-3 d-flex gap-2"><?= $this->Form->button('Filtrar',['class'=>'btn btn-primary']) ?><?= $this->Html->link('Limpar filtros',['action'=>'index'],['class'=>'btn btn-light']) ?></div>
 <?= $this->Form->end() ?>
-<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>O.S.</th><th>Funcionário</th><th>Data</th><th>Material</th><th>Quantidade</th><th>Unidade</th><th>Registrado em</th><th>Situação</th><th>Ações</th></tr></thead><tbody>
+<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>O.S.</th><th>Funcionário</th><th>Setor do funcionário</th><th>Data</th><th>Material</th><th>Quantidade</th><th>Unidade</th><th>Registrado em</th><th>Situação</th><th>Ações</th></tr></thead><tbody>
 <?php foreach($rows as $row):
     $employeeLabel = $row->funcionario_nome;
     $employee = json_decode((string)$row->snapshot, true)['funcionario'] ?? [];
     $registration = $row->funcionario_matricula.(isset($employee['empresa']) ? ' · Empresa '.$employee['empresa'] : '');
     if (($employee['situacao_codigo'] ?? '') === 'F') $employeeLabel .= ' · Férias (TOTVS)';
-?><tr><td><?= h($row->atividade->os_numero) ?></td><td><?= h($employeeLabel) ?><small class="d-block text-secondary"><?= h($registration) ?></small></td><td><?= h($row->data->format('d/m/Y')) ?></td><td><?= h($row->material) ?></td><td><?= h(str_replace('.',',',(string)$row->quantidade)) ?></td><td><?= h($row->unidade ?: 'Não informada') ?></td><td><?= h($row->created->setTimezone('America/Sao_Paulo')->format('d/m/Y H:i')) ?></td><td><?= $row->cancelado?'Cancelado':($row->controle_pcm==='lancado'?'Lançado manualmente no TOTVS':'Pendente') ?></td><td>
+?><tr><td><?= h($row->atividade->os_numero) ?></td><td><?= h($employeeLabel) ?><small class="d-block text-secondary"><?= h($registration) ?></small></td><td><?= h(\App\Integration\Totvs\Employees::sectorLabel($employee)) ?></td><td><?= h($row->data->format('d/m/Y')) ?></td><td><?= h($row->material) ?></td><td><?= h(str_replace('.',',',(string)$row->quantidade)) ?></td><td><?= h($row->unidade ?: 'Não informada') ?></td><td><?= h($row->created->setTimezone('America/Sao_Paulo')->format('d/m/Y H:i')) ?></td><td><?= $row->cancelado?'Cancelado':($row->controle_pcm==='lancado'?'Lançado manualmente no TOTVS':'Pendente') ?></td><td>
 <?php if($admin && !$row->cancelado): ?>
 <button type="button" class="btn btn-outline-primary btn-sm" data-edit-supply data-url="<?= h($this->Url->build(['action'=>'edit',$row->id,'_method'=>'POST','?'=>$this->request->getQueryParams()])) ?>" data-os="<?= h($row->atividade->os_numero) ?>" data-employee="<?= h($employeeLabel.' · '.$registration) ?>" data-date="<?= h($row->data->format('d/m/Y')) ?>" data-material="<?= h($row->material) ?>" data-quantity="<?= h($row->quantidade) ?>" data-unit="<?= h($row->unidade) ?>" data-revision="<?= h($row->revisao_pcm) ?>" data-confirmed="<?= $row->controle_pcm==='lancado'?'1':'0' ?>">Editar</button>
 <?php endif; ?></td></tr><?php endforeach; ?>
-<?php if(!$rows->count()): ?><tr><td colspan="9">Nenhum insumo registrado.</td></tr><?php endif; ?>
+<?php if(!$rows->count()): ?><tr><td colspan="10">Nenhum insumo registrado.</td></tr><?php endif; ?>
 </tbody></table></div><ul class="pagination"><?= $this->Paginator->prev('Anterior') ?><?= $this->Paginator->numbers() ?><?= $this->Paginator->next('Próxima') ?></ul></section>
 <?php if($admin): ?>
 <dialog id="insumo-edicao" class="rounded border-0 shadow p-3" style="width:min(520px,95vw)">

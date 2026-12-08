@@ -118,8 +118,8 @@ class FilaPcmController extends OperacaoController
                 $this->Flash->error($e->getMessage());
             }
         }
-        $rows=$this->paginate($this->fetchTable('Apontamentos')->find()->where(['atividade_id'=>(int)$id])->orderBy(['created'=>'ASC','id'=>'ASC']),['limit'=>10,'maxLimit'=>10]);
-        [$supplies,$supplyPage,$supplyPages,$supplyTotal]=$this->sectionPage($this->fetchTable('Insumos')->find()->where(['atividade_id'=>(int)$id])->orderBy(['created'=>'ASC','id'=>'ASC']),'insumos_pagina',10);
+        [$rows,$hourPage,$hourPages,$hourTotal]=$this->sectionPage($this->fetchTable('Apontamentos')->find()->where(['atividade_id'=>(int)$id,'cancelado'=>false])->orderBy(['created'=>'ASC','id'=>'ASC']),'page',10);
+        [$supplies,$supplyPage,$supplyPages,$supplyTotal]=$this->sectionPage($this->fetchTable('Insumos')->find()->where(['atividade_id'=>(int)$id,'cancelado'=>false])->orderBy(['created'=>'ASC','id'=>'ASC']),'insumos_pagina',10);
         $historyQuery=$this->fetchTable('Auditorias')->find()->where(['OR'=>[
             'apontamento_id IN'=>$this->fetchTable('Apontamentos')->find()->select(['id'])->where(['atividade_id'=>(int)$id]),
             'insumo_id IN'=>$this->fetchTable('Insumos')->find()->select(['id'])->where(['atividade_id'=>(int)$id]),
@@ -136,7 +136,7 @@ class FilaPcmController extends OperacaoController
         $completion=OrderProgress::status((int)$id);
         $presentation=(new OrderDescriptions($orders))->presentations([(int)$activity->id])[(int)$activity->id];
         $this->set(compact('presentation'));
-        $this->set(compact('activity','rows','supplies','supplyPage','supplyPages','supplyTotal','history','historyPage','historyPages','historyTotal','completion'));
+        $this->set(compact('activity','rows','hourPage','hourPages','hourTotal','supplies','supplyPage','supplyPages','supplyTotal','history','historyPage','historyPages','historyTotal','completion'));
     }
     private function sectionPage($query,string $key,int $limit): array
     {

@@ -18,13 +18,15 @@ window.initEmployeeAutocomplete = (root) => {
   };
   const displayName = person => person.situacao_codigo === 'F' ? `${person.nome} · Férias (TOTVS)` : person.nome;
   const identity = person => `Matrícula ${person.matricula} · Empresa ${person.empresa}`;
+  const sector = person => person.centro_custo_descricao || person.centro_custo || 'Setor não informado';
+  const label = person => `${person.matricula} — ${person.nome} — ${sector(person)}`;
   const choose = person => {
     if (person.ativo !== true) return;
     message.dataset.lookupError='0';
     clearTimeout(timer); if (controller) controller.abort(); ++version;
     key.value = person.chave;
-    input.value = `${displayName(person)} · ${identity(person)}`;
-    selectedName.textContent = displayName(person); selectedNumber.textContent = identity(person); summary.hidden = false;
+    input.value = `${label(person)} · SRA${person.empresa}`;
+    selectedName.textContent = displayName(person); selectedNumber.textContent = sector(person) + ' · ' + identity(person); summary.hidden = false;
     input.setCustomValidity(''); message.textContent = 'Funcionário selecionado. O servidor confirmará a matrícula e a situação ao salvar.';
     close(); input.focus();
   };
@@ -49,7 +51,7 @@ window.initEmployeeAutocomplete = (root) => {
           const option = document.createElement('button'); option.type = 'button';
           option.id = `${list.id}-${index}`; option.setAttribute('role','option'); option.setAttribute('aria-selected','false');
           option.className = 'd-block w-100 text-start border-0 border-bottom p-3 bg-white';
-          option.textContent = `${displayName(person)} · ${identity(person)}${person.situacao_codigo === 'F' ? '' : ' · ' + person.situacao}${person.bloqueio ? ' · ' + person.bloqueio : ''}`;
+          option.textContent = `${label(person)} · SRA${person.empresa} · ${person.situacao_codigo === 'F' ? 'Férias (TOTVS)' : person.situacao}${person.bloqueio ? ' · ' + person.bloqueio : ''}`;
           option.disabled = person.ativo !== true; option.setAttribute('aria-disabled',String(option.disabled));
           option.addEventListener('mousedown',event => event.preventDefault()); option.addEventListener('click',() => choose(person)); list.append(option);
         });

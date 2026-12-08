@@ -5,7 +5,7 @@ use Cake\Datasource\ConnectionManager;
 
 final class Employees
 {
-    public const UNAVAILABLE = 'Não foi possível consultar os funcionários. Verifique conexão e SELECT em RA_MAT, RA_NOME, RA_CODFUNC e RA_SITFOLH.';
+    public const UNAVAILABLE = 'Não foi possível consultar os funcionários. Verifique conexão e SELECT em RA_MAT, RA_NOME, RA_CC, RA_CODFUNC e RA_SITFOLH.';
     public const AMBIGUOUS = 'Esta matrícula possui mais de um registro no TOTVS. Solicite a conferência do PCM.';
     public function __construct(private ?\Closure $reader = null) {}
     private function read(string $sql, array $parameters): array
@@ -40,6 +40,8 @@ final class Employees
             'chave' => $key,
             'nome' => $name,
             'matricula' => $number,
+            'centro_custo' => trim((string)($row['RA_CC'] ?? '')),
+            'centro_custo_descricao' => trim((string)($row['centro_custo_descricao'] ?? '')),
             'filial' => '',
             'filial_consultada' => false,
             'vinculo' => $key,
@@ -55,6 +57,14 @@ final class Employees
             'empresa' => $company,
             'origem_nome' => 'RA_NOME',
         ];
+    }
+    public static function sectorLabel(array $employee): string
+    {
+        foreach (['centro_custo_descricao', 'CTT_DESC01', 'centro_custo', 'RA_CC'] as $key) {
+            $value = trim((string)($employee[$key] ?? ''));
+            if ($value !== '') { return $value; }
+        }
+        return 'Setor não informado';
     }
     public function search(string $term): array
     {

@@ -57,6 +57,7 @@ class InsumosMelhoriasTest extends TestCase
     {
         $source = new \App\Integration\Totvs\Employees(fn() => [[
             'empresa'=>$company, 'RA_MAT'=>'001147', 'RA_NOME'=>'JEFERSON OTAVIO DA S DE LIMA', 'RA_CODFUNC'=>'01', 'RA_SITFOLH'=>'F', 'elegiveis'=>1,
+            'RA_CC'=>'0007', 'centro_custo_descricao'=>'Oficina de instrumentos',
         ]]);
         $person = $source->search('001147')[0];
         $gateway = $this->createMock(\App\Integration\Totvs\GatewayInterface::class);
@@ -74,6 +75,12 @@ class InsumosMelhoriasTest extends TestCase
         $this->assertSame($key, $after->funcionario_chave);
         $this->assertSame($company, json_decode($after->snapshot, true)['funcionario']['empresa']);
         $this->assertSame($before->snapshot, $after->snapshot);
+        $this->assertSame('0007', json_decode($after->snapshot, true)['funcionario']['centro_custo']);
+        foreach (['/insumos', '/fila-pcm/os/'.$this->activity] as $path) {
+            $this->get($path);
+            $this->assertResponseOk();
+            $this->assertResponseContains('<td>Oficina de instrumentos</td>');
+        }
     }
 
     public function testDateOrderMaterialCombinedAndSeasonFilters(): void

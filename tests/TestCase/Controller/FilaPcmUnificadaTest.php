@@ -116,7 +116,8 @@ class FilaPcmUnificadaTest extends TestCase
         }
         $batch=Access::table('Auditorias')->find()->where(['acao'=>'lote_cancelamento_os'])->firstOrFail();$after=json_decode($batch->depois,true);
         $this->assertSame($ids,$after['ids']['apontamentos']);$this->assertSame($supplies,$after['ids']['insumos']);$this->assertSame($this->season,$after['entressafra_id']);$this->assertSame('os-0',$after['os_numero']);
-        $this->get('/fila-pcm/os/'.$this->activities[0]);$this->assertResponseOk();$this->assertResponseContains('Cancelamento em lote da O.S.');$this->assertResponseContains('Cancelamento de insumo');$this->assertResponseContains('Cancelado');
+        $this->get('/fila-pcm/os/'.$this->activities[0]);$this->assertResponseOk();$this->assertResponseContains('Cancelamento em lote da O.S.');$this->assertResponseContains('Cancelamento de insumo');$this->assertResponseContains('Registros incorretos');
+        $this->assertSame(0,$this->viewVariable('hourTotal'));$this->assertSame(0,$this->viewVariable('supplyTotal'));
         $dom=new \DOMDocument();@$dom->loadHTML((string)$this->_response->getBody());$xp=new \DOMXPath($dom);$this->assertSame(0,$xp->query('//input[@name="selecionados[]"]')->length);
         $this->get('/insumos');$this->assertResponseOk();$this->assertResponseContains('Cancelado');
         $this->expectException(\DomainException::class);
@@ -262,11 +263,15 @@ class FilaPcmUnificadaTest extends TestCase
     public function testHoursOnlyPageAndIndependentPaginationKeepEveryHistoryAccessible(): void
     {
         $this->hours();$this->get('/fila-pcm/os/'.$this->activities[0]);$this->assertResponseContains('Nenhum insumo registrado.');
-        for($i=1;$i<=10;$i++)$this->hours(0,'pessoa-'.($i+1));$this->supplies(0,11);
+        for($i=1;$i<=10;$i++)$last=$this->hours(0,'pessoa-'.($i+1));$this->supplies(0,11);
         $this->get('/fila-pcm/os/'.$this->activities[0].'?page=2&insumos_pagina=2&historico_pagina=2');$this->assertResponseOk();
         $dom=new \DOMDocument();@$dom->loadHTML((string)$this->_response->getBody());$xp=new \DOMXPath($dom);
         $this->assertSame(1,$xp->query('//*[@id="horas"]//tbody/tr')->length);$this->assertSame(1,$xp->query('//*[@id="insumos"]//tbody/tr')->length);$this->assertSame(2,$xp->query('//*[@id="historico"]/details')->length);
         foreach($xp->query('//nav[@aria-label="Paginação de insumos"]/a') as $link){$this->assertStringContainsString('/fila-pcm/os/'.$this->activities[0],$link->getAttribute('href'));$this->assertStringContainsString('historico_pagina=2',$link->getAttribute('href'));}
+        $this->cancellationApi($this->activities[0],$this->cancellationData($last),200);
+        $this->get('/fila-pcm/os/'.$this->activities[0].'?page=2');$this->assertResponseOk();
+        $this->assertSame(1,$this->viewVariable('hourPage'));$this->assertSame(10,$this->viewVariable('hourTotal'));
+        $this->assertNotContains($last,$this->viewVariable('rows')->extract('id')->toList());
     }
     public function testPeriodsPermissionsAndClosedSeasonCannotBeBypassed(): void
     {
@@ -587,6 +592,10 @@ class FilaPcmUnificadaTest extends TestCase
         $this->assertEquals($supplyBefore,Access::table('Insumos')->get($supply)->toArray());
         $this->get('/fila-pcm/os/'.$this->activities[0]);$this->assertResponseOk();
         $this->assertResponseContains('/fila-pcm/os/'.$this->activities[0].'/excluir-apontamento');
+        $this->assertSame([$other],$this->viewVariable('rows')->extract('id')->toList());
+        $this->assertSame(1,$this->viewVariable('hourTotal'));
+        $this->assertResponseContains('Todas as atividades da O.S.');
+        $this->assertResponseContains('Cancelamento de teste isolado');
     }
     public function testCancellationApiValidationAndNotFound(): void
     {

@@ -37,25 +37,52 @@ SQL;
     public const EMPLOYEE_COLUMNS = ['RA_NOME','RA_MAT','RA_CODFUNC','RA_SITFOLH'];
     private const EMPLOYEES = <<<'SQL'
 WITH fontes AS (
-    SELECT '010' AS empresa, RA_MAT, RA_NOME, RA_CODFUNC, RA_SITFOLH FROM DADOSP12.dbo.SRA010
+    SELECT '010' AS empresa, RA_MAT, RA_NOME, RA_CODFUNC, RA_SITFOLH, RA_CC FROM DADOSP12.dbo.SRA010
     UNION ALL
-    SELECT '040' AS empresa, RA_MAT, RA_NOME, RA_CODFUNC, RA_SITFOLH FROM DADOSP12.dbo.SRA040
-), cadastros AS (
-    SELECT DISTINCT empresa, RTRIM(RA_MAT) AS RA_MAT, RTRIM(RA_NOME) AS RA_NOME,
-        RTRIM(RA_CODFUNC) AS RA_CODFUNC, ISNULL(LTRIM(RTRIM(RA_SITFOLH)), '') AS RA_SITFOLH
+    SELECT '040' AS empresa, RA_MAT, RA_NOME, RA_CODFUNC, RA_SITFOLH, RA_CC FROM DADOSP12.dbo.SRA040
+), normalizados AS (
+    SELECT empresa, RTRIM(RA_MAT) AS RA_MAT, RTRIM(RA_NOME) AS RA_NOME,
+        RTRIM(RA_CODFUNC) AS RA_CODFUNC, ISNULL(LTRIM(RTRIM(RA_SITFOLH)), '') AS RA_SITFOLH,
+        RTRIM(ISNULL(RA_CC, '')) AS RA_CC
     FROM fontes WHERE ISNULL(LTRIM(RTRIM(RA_SITFOLH)), '') <> 'D'
+), cadastros AS (
+    SELECT empresa, RA_MAT, RA_NOME, RA_CODFUNC, RA_SITFOLH,
+        CASE WHEN MIN(RA_CC) = MAX(RA_CC) THEN MIN(RA_CC) ELSE '' END AS RA_CC
+    FROM normalizados GROUP BY empresa, RA_MAT, RA_NOME, RA_CODFUNC, RA_SITFOLH
 )
 SQL;
-    public const EMPLOYEE_SEARCH = self::EMPLOYEES . <<<'SQL'
+    // Cobertura de RA_CC nas seis CTT: 14/14 em 010 e 8/8 em 040.
+    // Sem acesso a RA_FILIAL, só usar descrições inequívocas entre as filiais.
+    private const WITH_CENTERS = self::EMPLOYEES . <<<'SQL'
+
+, centros AS (
+    SELECT '010' AS empresa, CTT_CUSTO, CTT_FILIAL, CTT_DESC01
+    FROM DADOSP12.dbo.CTT010 WHERE D_E_L_E_T_ <> '*'
+    UNION ALL
+    SELECT '040' AS empresa, CTT_CUSTO, CTT_FILIAL, CTT_DESC01
+    FROM DADOSP12.dbo.CTT040 WHERE D_E_L_E_T_ <> '*'
+), descricoes AS (
+    SELECT empresa, CTT_CUSTO, MIN(RTRIM(CTT_DESC01)) AS centro_custo_descricao
+    FROM centros WHERE CTT_CUSTO <> ''
+    GROUP BY empresa, CTT_CUSTO
+    HAVING MIN(ISNULL(CTT_FILIAL, '')) = MAX(ISNULL(CTT_FILIAL, ''))
+       AND MIN(ISNULL(CTT_DESC01, '')) = MAX(ISNULL(CTT_DESC01, ''))
+), funcionarios AS (
+    SELECT cadastros.*, descricoes.centro_custo_descricao
+    FROM cadastros LEFT JOIN descricoes ON descricoes.empresa = cadastros.empresa
+        AND descricoes.CTT_CUSTO = cadastros.RA_CC
+)
+SQL;
+    public const EMPLOYEE_SEARCH = self::WITH_CENTERS . <<<'SQL'
 
 SELECT TOP (21) s.* FROM (
-    SELECT cadastros.*, COUNT_BIG(*) OVER (PARTITION BY empresa, RA_MAT) AS elegiveis FROM cadastros
+    SELECT funcionarios.*, COUNT_BIG(*) OVER (PARTITION BY empresa, RA_MAT) AS elegiveis FROM funcionarios
 ) s
 WHERE UPPER(s.RA_NOME) LIKE UPPER(:nome) OR UPPER(s.RA_MAT) LIKE UPPER(:matricula)
 ORDER BY CASE WHEN s.RA_MAT = :numero_exato OR UPPER(s.RA_NOME) = UPPER(:nome_exato) THEN 0 ELSE 1 END,
     s.RA_NOME, s.RA_MAT, s.empresa, s.RA_CODFUNC, s.RA_SITFOLH
 SQL;
-    public const EMPLOYEE_DETAIL = self::EMPLOYEES . "\nSELECT TOP (2) * FROM cadastros WHERE empresa = :empresa AND RA_MAT = :matricula";
+    public const EMPLOYEE_DETAIL = self::WITH_CENTERS . "\nSELECT TOP (2) * FROM funcionarios WHERE empresa = :empresa AND RA_MAT = :matricula";
     public const EMPLOYEE_STATUS = 'SELECT RA_SITFOLH AS situation, COUNT(*) AS sampled FROM (SELECT TOP (200) RA_SITFOLH FROM dbo.SRA010) s GROUP BY RA_SITFOLH';
     public const EMPLOYEE_DUPLICATES = self::EMPLOYEES . "\nSELECT TOP (51) empresa, RA_MAT AS matricula, COUNT_BIG(*) AS quantidade FROM cadastros GROUP BY empresa, RA_MAT HAVING COUNT_BIG(*) > 1 OR RA_MAT = '' ORDER BY empresa, RA_MAT";
     public const EMPLOYEE_UNIQUE_SAMPLE = "SELECT TOP (1) s.RA_MAT, s.RA_NOME, s.RA_CODFUNC, s.RA_SITFOLH FROM DADOSP12.dbo.SRA010 s WHERE LTRIM(RTRIM(s.RA_SITFOLH)) IN ('', 'F') AND LTRIM(RTRIM(s.RA_SITFOLH)) = :situacao AND RTRIM(s.RA_MAT) <> '' AND (SELECT COUNT_BIG(*) FROM DADOSP12.dbo.SRA010 e WHERE RTRIM(e.RA_MAT) = RTRIM(s.RA_MAT) AND LTRIM(RTRIM(e.RA_SITFOLH)) IN ('', 'F')) = 1 ORDER BY s.RA_MAT";

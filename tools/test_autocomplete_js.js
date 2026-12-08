@@ -29,10 +29,10 @@ async function testAutocomplete(employeeSource, orderSource, withoutFilters=fals
     if(withoutFilters)for(const name of ['entressafra_id','setor_id','caderno_id'])delete form.elements[name];
     const originalValues = JSON.stringify(Object.values(form.elements).map(field=>field.value));
     const timers = new Map(); let timerId = 0, calls = 0, url, fail = false, rows;
-    const normal = {empresa:'010', chave:'000123', nome:'Pessoa de teste', matricula:'000123', funcao:'00001', situacao:'NORMAL', ativo:true};
+    const normal = {empresa:'010', chave:'000123', nome:'Pessoa de teste', centro_custo:'007', centro_custo_descricao:'Manutenção', matricula:'000123', funcao:'00001', situacao:'NORMAL', ativo:true};
     const blocked = {...normal, chave:'', ativo:false, bloqueio:'Matrícula ambígua'};
     const linked = {id:'9', selecionavel:true, numero:'005523', filial:'01', centro_custo:'CC-INTERNO', servico:'ENTRESSAFRA', codigo_area:'CALDEI', setor_id:'7', setor:'Setor', caderno:'Caderno', situacao:'L',descricao:'Trocar vedação conforme caderno',setor_apresentacao:'DESTILARIA',rotulo_setor:'Setor'};
-    rows = employee ? [blocked, normal, {...normal, empresa:'040', chave:'SRA040:000123', matricula:'000123', situacao:'FÉRIAS', situacao_codigo:'F'}] : [{...linked,id:null,selecionavel:false,aviso:'Solicite vínculo ao PCM'},linked];
+    rows = employee ? [blocked, normal, {...normal, empresa:'040', centro_custo_descricao:'', chave:'SRA040:000123', matricula:'000123', situacao:'FÉRIAS', situacao_codigo:'F'}] : [{...linked,id:null,selecionavel:false,aviso:'Solicite vínculo ao PCM'},linked];
     const document = {getElementById:get, createElement:tag=>new Element(tag), addEventListener() {}};
     let identified=false;
     const fetch = async (target,options) => { if(options?.method==='POST'){identified=JSON.parse(options.body).os_chave==='os-nova';return {ok:true,redirected:false,json:async()=>({order:linked})};}calls++; url = target; if (fail) throw new Error('Falha de conexão'); return {ok:true, redirected:false, json:async()=>({results:rows,has_more:false,message:'Sem resultado'})}; };
@@ -51,10 +51,11 @@ async function testAutocomplete(employeeSource, orderSource, withoutFilters=fals
       assert(!/filial|TOTVS 01|C\.C\.|CC-INTERNO|CALDEI/i.test(text+list.children.filter(el=>el.tagName==='button').map(el=>el.textContent).join(' ')),'OS: internal metadata hidden in options and summary');
     }
     if (employee) {
-      assert(!get('funcionario-resumo').hidden && get('funcionario-resumo-nome').textContent === normal.nome && get('funcionario-resumo-matricula').textContent === 'Matrícula 000123 · Empresa 010', 'employee: compact confirmed summary');
-      assert(list.children[2].textContent.includes(normal.nome + ' · Férias (TOTVS)'), 'employee: vacation search label');
+      assert(!get('funcionario-resumo').hidden && get('funcionario-resumo-nome').textContent === normal.nome && get('funcionario-resumo-matricula').textContent === 'Manutenção · Matrícula 000123 · Empresa 010', 'employee: compact confirmed summary');
+      assert(list.children[1].textContent.startsWith('000123 — Pessoa de teste — Manutenção · SRA010') && list.children[2].textContent.includes('000123 — Pessoa de teste — 007 · SRA040 · Férias (TOTVS)'), 'employee: vacation search label');
       list.children[2].click();
       assert(key.value === 'SRA040:000123' && get('funcionario-resumo-matricula').textContent.endsWith('Empresa 040') && get('funcionario-resumo-nome').textContent === normal.nome + ' · Férias (TOTVS)', 'employee: vacation selection');
+      assert(input.value === '000123 — Pessoa de teste — 007 · SRA040', 'employee: confirmed cost center and source');
       assert(!elements['funcionario-nome'] && !elements['funcionario-matricula'] && !elements['funcionario-funcao'] && !elements['funcionario-situacao'], 'employee: removed fields are never accessed');
     }
     assert(JSON.stringify(Object.values(form.elements).map(field=>field.value)) === originalValues, prefix + ': other form values preserved');

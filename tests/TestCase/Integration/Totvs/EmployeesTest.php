@@ -10,7 +10,7 @@ class EmployeesTest extends TestCase
     public function testSearchNormalizesCaseOnBothSidesWithoutAdditionalColumns(): void
     {
         $this->assertStringContainsString('UPPER(s.RA_NOME) LIKE UPPER(:nome)',Queries::EMPLOYEE_SEARCH);
-        foreach (['RA_FILIAL','R_E_C_N_O_','D_E_L_E_T_','RA_NOMECMP'] as $field) {
+        foreach (['RA_FILIAL','R_E_C_N_O_','RA_NOMECMP'] as $field) {
             $this->assertStringNotContainsString($field,Queries::EMPLOYEE_SEARCH);
         }
     }
@@ -48,6 +48,18 @@ class EmployeesTest extends TestCase
         $this->assertNotSame($people[0]['chave'],$people[1]['chave']);
         $this->assertNotSame(Employees::key('000123'),Employees::key('000124'));
     }
+    public function testSectorBelongsToEmployeeSourceAndFallsBackToCode(): void
+    {
+        $rows = [
+            $this->row() + ['RA_CC'=>'0007  ', 'centro_custo_descricao'=>'Oficina  '],
+            array_replace($this->row(), ['empresa'=>'040', 'RA_CC'=>'0010', 'centro_custo_descricao'=>null]),
+        ];
+        $people = $this->lookup(fn() => $rows)->search('Nome');
+        $this->assertSame(['000123', 'SRA040:000123'], array_column($people, 'chave'));
+        $this->assertSame(['0007', '0010'], array_column($people, 'centro_custo'));
+        $this->assertSame(['Oficina', '0010'], array_map(Employees::sectorLabel(...), $people));
+        $this->assertSame('Setor não informado', Employees::sectorLabel([]));
+    }
     public static function statuses(): array { return [['',true,'NORMAL'],['F',true,'FÉRIAS'],['D',false,'Situação cadastral: D'],['A',true,'AFASTADO'],['X',true,'Situação cadastral: X']]; }
     #[DataProvider('statuses')]
     public function testEligibilityFollowsPayrollStatus(string $status,bool $eligible,string $label): void
@@ -61,7 +73,7 @@ class EmployeesTest extends TestCase
     {
         foreach ([Queries::EMPLOYEE_SEARCH, Queries::EMPLOYEE_DETAIL] as $sql) {
             $this->assertStringContainsString("ISNULL(LTRIM(RTRIM(RA_SITFOLH)), '') <> 'D'", $sql);
-            $this->assertStringContainsString('SELECT DISTINCT empresa', $sql);
+            $this->assertStringContainsString('GROUP BY empresa, RA_MAT, RA_NOME, RA_CODFUNC, RA_SITFOLH', $sql);
             $this->assertStringContainsString('DADOSP12.dbo.SRA040', $sql);
         }
         $this->assertStringContainsString('PARTITION BY empresa, RA_MAT', Queries::EMPLOYEE_SEARCH);
@@ -97,7 +109,7 @@ class EmployeesTest extends TestCase
         $this->assertSame([],$lookup->search($term));
         foreach([Queries::EMPLOYEE_SEARCH,Queries::EMPLOYEE_DETAIL] as $sql) {
             $this->assertTrue(Queries::allows($sql)); $this->assertStringNotContainsString('RA_NOMECMP',$sql);
-            foreach(['D_E_L_E_T_','RA_FILIAL','R_E_C_N_O_'] as $forbidden) { $this->assertStringNotContainsString($forbidden,$sql); }
+            foreach(['RA_FILIAL','R_E_C_N_O_'] as $forbidden) { $this->assertStringNotContainsString($forbidden,$sql); }
         }
     }
     public function testFreeNameAndInventedNumberCannotSelectAnEmployee(): void
@@ -147,7 +159,8 @@ class EmployeesTest extends TestCase
     public function testSimplifiedQueriesNeverRequireRestrictedFields(): void
     {
         foreach([Queries::EMPLOYEE_SEARCH,Queries::EMPLOYEE_DETAIL,Queries::EMPLOYEE_DUPLICATES] as $sql) {
-            foreach(['RA_FILIAL','R_E_C_N_O_','D_E_L_E_T_','RA_NOMECMP'] as $field) { $this->assertStringNotContainsString($field,$sql); }
+            foreach(['RA_FILIAL','R_E_C_N_O_','RA_NOMECMP'] as $field) { $this->assertStringNotContainsString($field,$sql); }
+            $this->assertStringNotContainsString('D_E_L_E_T_', explode(', centros AS', $sql)[0]);
             $this->assertStringContainsString('DADOSP12.dbo.SRA010',$sql);
         }
     }
