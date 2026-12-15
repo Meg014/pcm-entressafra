@@ -27,7 +27,7 @@ $query=$this->request->getQueryParams();
 <div class="col-md-4"><?= $this->Form->button('Atualizar visão',['class'=>'btn btn-primary w-100']) ?></div>
 <?= $this->Form->end() ?>
 </section>
-<div class="curve-overview"><?php foreach(['total'=>'Total de O.S.','sem_inicio'=>'Sem início','andamento'=>'Em andamento','concluidas'=>'Em 100%'] as $key=>$label): ?><span><strong><?= h($report['metrics'][$key]) ?></strong><?= h($label) ?></span><?php endforeach; ?><span class="current" title="Média simples dos últimos acumulados; sem lançamento: 0%. Todas as O.S. têm peso igual."><?= $simulation?'Evolução atual real':'Evolução atual' ?> <strong><?= h($fmt($report['metrics']['simples'])) ?></strong> · <?= h($report['reference']) ?></span></div>
+<div class="curve-overview"><?php foreach(['total'=>'Total de O.S.','sem_inicio'=>'Sem início','andamento'=>'Em andamento','concluidas'=>'Em 100%'] as $key=>$label): ?><span><strong><?= h($report['metrics'][$key]) ?></strong><?= h($label) ?></span><?php endforeach; ?><span class="current" title="Os blocos da MOENDA são ponderados pela quantidade original de atividades a partir da vigência."><?= $simulation?'Evolução atual real':'Evolução atual' ?> <strong><?= h($fmt($report['metrics']['realizado'] ?? $report['metrics']['simples'])) ?></strong> · <?= h($report['reference']) ?></span></div>
 <?php if(!$demo): ?>
 <?php if($weekly): ?><?= $this->element('curva_semanal',compact('weekly','areaName','area')) ?>
 <?php else: ?><section class="panel mb-4"><h2>Curva S semanal</h2><p>Selecione um setor para visualizar sua programação, os fechamentos das terças-feiras e a tendência.</p></section><?php endif; ?>

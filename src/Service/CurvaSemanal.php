@@ -101,20 +101,24 @@ final class CurvaSemanal
                 $old=json_decode($prior['conteudo'],true,512,JSON_THROW_ON_ERROR);$roster=$old['ordens'];
             } else {
                 [$where,$params]=(new Curva())->scope($season,(string)$area);
-                $roster=$this->db()->execute('SELECT a.id,a.os_numero,a.os_filial,a.os_chave,a.created AS os_criada_em,COALESCE(a.area_curva_id,c.area_curva_id) AS area_curva_id FROM atividades a LEFT JOIN cadernos c ON c.id=a.caderno_id WHERE '.$where.' AND a.created<=? ORDER BY a.id',[...$params,$cutoff])->fetchAll('assoc');
+                $roster=(new Curva())->roster($where,$params,$week['fim'],$cutoff);
             }
             $ids=array_column($roster,'id');$states=[];
             if ($ids) {
                 $sql='SELECT * FROM (SELECT r.*,w.referencia,ROW_NUMBER() OVER (PARTITION BY r.atividade_id ORDER BY w.referencia DESC,r.revisao DESC,r.id DESC) AS rn FROM evolucao_registros r JOIN evolucao_semanas w ON w.id=r.semana_id WHERE w.entressafra_id=? AND w.referencia<=? AND r.created<=? AND r.atividade_id IN ('.implode(',',array_fill(0,count($ids),'?')).')) positions WHERE rn=1';
                 $states=array_column($this->db()->execute($sql,[$season,$week['fim'],$asOf,...$ids])->fetchAll('assoc'),null,'atividade_id');
             }
-            $sum=0.;foreach ($roster as &$order) {
-                $state=$states[$order['id']]??null;$order['percentual']=(float)($state['percentual']??0);$order['registro_id']=$state['id']??null;$order['registro_revisao']=$state['revisao']??null;
+            $sum=0.;$weight=0;foreach ($roster as &$order) {
+                $state=$states[$order['id']]??null;
+                $baseline=isset($order['inicio_bloco']) && (!$state || $state['referencia']<$order['inicio_bloco']);
+                if ($baseline) $state=null;
+                $order['percentual']=$baseline?(float)$order['saldo_bloco']:(float)($state['percentual']??0);
+                $order['registro_id']=$state['id']??null;$order['registro_revisao']=$state['revisao']??null;
                 $order['registro_referencia']=$state['referencia']??null;$order['registro_em_utc']=$state['created']??null;
-                $sum+=$order['percentual'];
+                $w=(int)($order['peso']??1);$sum+=$order['percentual']*$w;$weight+=$w;
             }unset($order);
             $automatic=ProgramacaoAutomatica::metadata($this->automaticCalendar($season,$area),$week['fim']);
-            $content=$week+['entressafra_id'=>$season,'area_curva_id'=>$area,'corte_utc'=>$cutoff,'registros_ate_utc'=>$asOf,'apurado_em'=>$now->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'),'programado'=>$automatic['posicao']['programado'],'programacao_automatica'=>$automatic,'realizado'=>$roster?$sum/count($roster):null,'quantidade'=>count($roster),'ordens'=>$roster,'plano_id'=>null,'anterior'=>$prior['id']??null,'calendario_operacional'=>$this->calendar($season,$area),'dias_operacionais'=>$this->operatingDays($season,$area,$week['fim']),'motivo'=>$reason,'criterio'=>'O.S. únicas criadas até o corte; setor principal na primeira apuração; lista congelada nas correções. Peso igual.'];
+            $content=$week+['entressafra_id'=>$season,'area_curva_id'=>$area,'corte_utc'=>$cutoff,'registros_ate_utc'=>$asOf,'apurado_em'=>$now->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'),'programado'=>$automatic['posicao']['programado'],'programacao_automatica'=>$automatic,'realizado'=>$weight?$sum/$weight:null,'quantidade'=>count($roster),'ordens'=>$roster,'plano_id'=>null,'anterior'=>$prior['id']??null,'calendario_operacional'=>$this->calendar($season,$area),'dias_operacionais'=>$this->operatingDays($season,$area,$week['fim']),'motivo'=>$reason,'criterio'=>'O.S. únicas criadas até o corte; setor principal na primeira apuração; lista congelada nas correções. Peso original de cada bloco vigente; demais O.S. com peso unitário.'];
             return $this->insert($actor,$season,$area,'curva_sem',$content,$reason??'Fechamento semanal idempotente.',$reference,(int)($prior['revisao_semanal']??0)+1);
         });
     }
@@ -186,9 +190,11 @@ final class CurvaSemanal
         foreach($versions as $version)if($cutoff===null&&$mode==='semanal'&&$group==='geral')$closed[$version['referencia_semanal']]??=$version;
         $live=new Evolucao();$live->loadHistory($season);
         [$where,$params]=(new Curva())->scope($season,(string)$area,'',$group,$classificationCutoff);
-        $currentRoster=$this->db()->execute('SELECT a.id,a.created FROM atividades a LEFT JOIN cadernos c ON c.id=a.caderno_id WHERE '.$where,$params)->fetchAll('assoc');
+        $curve=new Curva();
         $asOf=($now??new \DateTimeImmutable('now'))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
-        if($cutoff!==null){$asOf=self::date($cutoff)->setTime(23,59,59)->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');$currentRoster=array_values(array_filter($currentRoster,fn($order)=>$order['created']<=$asOf));}
+        if($cutoff!==null)$asOf=self::date($cutoff)->setTime(23,59,59)->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+        $createdUntil=$cutoff!==null?$asOf:null;
+        $currentRoster=$curve->roster($where,$params,$today,$createdUntil);
         $points=[];$latest=null;$due=[];$realized=[];
         foreach($weeks as $week){
             $snapshot=isset($closed[$week['referencia']])&&$week['referencia']<=$today?json_decode($closed[$week['referencia']]['conteudo'],true,512,JSON_THROW_ON_ERROR):null;
@@ -200,16 +206,19 @@ final class CurvaSemanal
             if($week['inicio']<=$today){
                 // Operational history uses every O.S. currently in the sector, including
                 // imported orders with backdated entries. Closing rosters remain immutable.
-                $roster=$currentRoster;
-                $published=array_column($snapshot['ordens']??[],null,'id');
                 $reference=min($week['fim'],$today);
-                $sum=0.;foreach($roster as $order){
+                $roster=$curve->roster($where,$params,$reference,$createdUntil);
+                $published=array_column($snapshot['ordens']??[],null,'id');
+                $sum=0.;$weight=0;foreach($roster as $order){
                     $record=null;foreach($live->history((int)$order['id']) as $r)if($r['referencia']<=$reference&&$r['created']<=$asOf)$record=$r;
-                    $sum+=(float)($record['percentual']??0);
+                    $baseline=$order['inicio_bloco']!==null && (!$record || $record['referencia']<$order['inicio_bloco']);
+                    if ($baseline) $record=null;
+                    $value=$baseline?(float)$order['saldo_bloco']:(float)($record['percentual']??0);
+                    $sum+=$value*$order['peso'];$weight+=(int)$order['peso'];
                     if($snapshot&&(!isset($published[$order['id']])||(int)($record['id']??0)!==(int)($published[$order['id']]['registro_id']??0)))$point['revisao_pendente']=true;
                 }
                 if($snapshot&&count($published)!==count($roster))$point['revisao_pendente']=true;
-                $point['quantidade']=count($roster);$point['realizado']=$roster?$sum/count($roster):null;
+                $point['quantidade']=count($roster);$point['realizado']=$weight?$sum/$weight:null;
                 if(!$snapshot)$point['programado_apurado']=ProgramacaoAutomatica::position($calendar,$reference)['programado'];
                 $point['data']=$reference.'T23:59:59';
                 if($reference<$week['fim'])$point['programado']=ProgramacaoAutomatica::position($calendar,$reference)['programado'];
@@ -224,8 +233,12 @@ final class CurvaSemanal
         }
         if($latest&&($cutoff!==null||$mode==='automatica')){
             $reference=min($today,$end);$previous=self::date($reference)->modify('-7 days')->format('Y-m-d');$sum=0.;
-            foreach($currentRoster as $order)$sum+=$live->state((int)$order['id'],$previous,$asOf)['percentual'];
-            $latest['evolucao_semanal']=$currentRoster?$latest['realizado']-$sum/count($currentRoster):null;
+            $weight=0;
+            foreach ($curve->roster($where,$params,$previous,$createdUntil) as $order) {
+                $sum+=$order['peso']*$live->state((int)$order['id'],$previous,$asOf)['percentual'];
+                $weight+=(int)$order['peso'];
+            }
+            $latest['evolucao_semanal']=$weight?$latest['realizado']-$sum/$weight:null;
         }
         $forecast = self::forecast($points);
         return $forecast + ['group'=>$group,'group_count'=>count($currentRoster),'cutoff'=>$cutoff,'mode'=>$mode,'not_started'=>$today<$start,'operational_start'=>$start,'latest'=>$latest,'due'=>$due,'plans'=>$plans,'targets'=>[],'base'=>0,'versions'=>$versions,'days'=>$this->operatingDays($season,$area,min($today,$end)),'automatic'=>ProgramacaoAutomatica::metadata($calendar,min($today,$end)),'programmed_graph'=>ProgramacaoAutomatica::curve($calendar,$start,$end),'graph_start'=>$start.'T00:00:00','graph_end'=>$end.'T23:59:59'];

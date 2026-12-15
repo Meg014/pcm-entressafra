@@ -8,9 +8,19 @@ use Cake\Datasource\ConnectionManager;
 final class Evolucao
 {
     private array $histories=[];
+    private array $blocos=[];
+
+    private function carregarBlocos(int $season): void
+    {
+        $this->blocos=array_column($this->db()->execute('SELECT m.atividade_id,m.soma,m.peso,v.vigencia
+            FROM moenda_membros m JOIN moenda_consolidacoes v ON v.id=m.consolidacao_id
+            WHERE v.entressafra_id=? AND m.peso>0',[$season])->fetchAll('assoc'),null,'atividade_id');
+    }
     public function loadHistory(int $season): void
     {
         PeriodoContexto::season($season);
+        $this->histories=[];
+        $this->carregarBlocos($season);
         foreach ($this->activities($season) as $a) { $this->histories[$a['id']]=[]; }
         $sql='SELECT r.*,s.referencia,u.nome AS responsavel FROM evolucao_registros r JOIN evolucao_semanas s ON s.id=r.semana_id JOIN usuarios u ON u.id=r.usuario_id WHERE s.entressafra_id=? ORDER BY s.referencia,r.revisao';
         foreach ($this->db()->execute($sql,[$season])->fetchAll('assoc') as $r) { $this->histories[$r['atividade_id']][]=$r; }
@@ -34,6 +44,8 @@ final class Evolucao
         $saved=$this->db()->execute('SELECT * FROM evolucao_semanas WHERE entressafra_id=? ORDER BY referencia',[$season])->fetchAll('assoc');
         $start=new \DateTimeImmutable($s->data_inicio->format('Y-m-d')); $end=new \DateTimeImmutable($s->data_fim->format('Y-m-d'));
         $days=[$start->format('Y-m-d')];
+        $cut=$this->db()->execute('SELECT vigencia FROM moenda_consolidacoes WHERE entressafra_id=?',[$season])->fetch('assoc');
+        if ($cut) $days[]=$cut['vigencia'];
         for ($d=$start->modify('next monday');$d<=$end;$d=$d->modify('+7 days')) { $days[]=$d->format('Y-m-d'); }
         $days[]=$end->format('Y-m-d');
         $weeks=array_column($saved,null,'referencia');
@@ -65,19 +77,47 @@ final class Evolucao
         PeriodoContexto::season($season);
         return $this->db()->execute("SELECT a.*,COALESCE(c.nome,'Sem caderno') AS caderno_nome,s.nome AS setor_nome FROM atividades a LEFT JOIN cadernos c ON c.id=a.caderno_id LEFT JOIN setores s ON s.id=a.setor_executante_id WHERE a.entressafra_id=? AND ".Planejamento::sql()." ORDER BY a.os_numero,a.id",[$season])->fetchAll('assoc');
     }
+    public function composicao(int $season,string $date): array
+    {
+        $rows=$this->db()->execute("SELECT a.*,c.nome AS caderno_nome,s.nome AS setor_nome FROM ".
+            ConsolidacaoMoenda::fonte()." LEFT JOIN cadernos c ON c.id=a.livro_vigente
+            LEFT JOIN setores s ON s.id=a.setor_executante_id WHERE a.entressafra_id=? AND ".Planejamento::sql().
+            " ORDER BY a.os_numero,a.id",[$date,$season])->fetchAll('assoc');
+        foreach ($rows as &$row) {
+            $row['caderno_id']=$row['livro_vigente'];
+            $row['caderno_nome']??='Sem caderno';
+        }
+        return $rows;
+    }
+
     public function history(int $activity): array
     {
         if (isset($this->histories[$activity])) { return $this->histories[$activity]; }
         PeriodoContexto::activity($activity);
         return $this->db()->execute('SELECT r.*,s.referencia,u.nome AS responsavel FROM evolucao_registros r JOIN evolucao_semanas s ON s.id=r.semana_id JOIN usuarios u ON u.id=r.usuario_id WHERE r.atividade_id=? ORDER BY s.referencia,r.revisao',[$activity])->fetchAll('assoc');
     }
+    public function inicioBloco(int $activity): ?string
+    {
+        if (!isset($this->histories[$activity]) && !array_key_exists($activity,$this->blocos)) {
+            $this->blocos[$activity]=$this->db()->execute('SELECT m.soma,m.peso,v.vigencia FROM moenda_membros m
+                JOIN moenda_consolidacoes v ON v.id=m.consolidacao_id WHERE m.atividade_id=? AND m.peso>0',[$activity])->fetch('assoc')?:null;
+        }
+        return $this->blocos[$activity]['vigencia']??null;
+    }
     public function state(int $activity,string $reference,?string $asOf=null): array
     {
         $rows=$this->history($activity); $official=[];
+        $this->inicioBloco($activity);
+        $block=$this->blocos[$activity]??null;
+        $baseline=0.;
+        if ($block && $reference >= $block['vigencia']) {
+            $baseline=(float)$block['soma']/(int)$block['peso'];
+            $rows=array_filter($rows,fn($record)=>$record['referencia'] >= $block['vigencia']);
+        }
         foreach ($rows as $r) { if ($r['referencia']<=$reference && ($asOf===null || $r['created']<=$asOf)) { $official[$r['referencia']]=$r; } }
         ksort($official); $last=$official?end($official):null; $current=$official[$reference]??null;
         $before=array_filter($official,fn($r)=>$r['referencia']<$reference); $previous=$before?end($before):null;
-        $percentual=(float)($last['percentual']??0);$anterior=(float)($previous['percentual']??0);
+        $percentual=(float)($last['percentual']??$baseline);$anterior=(float)($previous['percentual']??$baseline);
         return ['percentual'=>$percentual,'anterior'=>$anterior,'variacao'=>round($percentual-$anterior,2),'revisao'=>(int)($current['revisao']??0),'pendente'=>$current===null,'registro'=>$current];
     }
     public function saveBatch(int $userId,int $season,string $reference,array $rows,string $key,bool $allowAdvance=false): array
@@ -107,6 +147,7 @@ final class Evolucao
                 if (!$id || isset($seen[$id])) { throw new \DomainException('Atividade inválida ou repetida no lote.'); } $seen[$id]=true;
                 $a=Access::table('Atividades')->get($id); Access::activity($u,$a); Planejamento::exigir($a);
                 if ((int)$a->entressafra_id!==$season || $a->setor_executante_id===null) { throw new \DomainException('Atividade fora da entressafra ou setor pendente.'); }
+                ConsolidacaoMoenda::exigirLancamento($season,$id,$reference);
                 $state=$this->state($id,$reference); $value=self::number($row['percentual']??null);
                 if (!array_key_exists('revisao',$row) || (string)$row['revisao']!==(string)$state['revisao']) { throw new \DomainException('Outra pessoa alterou esta O.S. Atualize a tela antes de salvar.'); }
                 $reason=trim((string)($row['motivo']??'')); $note=trim((string)($row['observacoes']??''));
@@ -179,7 +220,7 @@ final class Evolucao
         foreach ($values as $id=>$value) { if (!isset($weights[$id]) || $weights[$id]<=0) { return null; } $sum+=$weights[$id]*$value; $total+=$weights[$id]; }
         return $total>0?round($sum/$total,4):null;
     }
-    public function report(int $season,array $activities,string $reference,?int $weightId=null,?int $planId=null,?string $asOf=null): array
+    public function report(int $season,array $activities,string $reference,?int $weightId=null,?int $planId=null,?string $asOf=null,?callable $escopoPorData=null): array
     {
         PeriodoContexto::season($season);
         $activities=array_values(array_filter($activities,fn($a)=>($a['tipo_planejamento']??Planejamento::PROGRAMADA)===Planejamento::PROGRAMADA));
@@ -193,6 +234,18 @@ final class Evolucao
         $weight=$choose('pesos',$weightId); $plan=$choose('metas',$planId);
         $scopedCalendars=(new Calendarios())->rows($season);$calendarService=new Calendarios();
         $weights=$weight?json_decode($weight['conteudo'],true,512,JSON_THROW_ON_ERROR):[];
+        $legacyWeights=$weights;
+        $cut=$this->db()->execute('SELECT vigencia FROM moenda_consolidacoes WHERE entressafra_id=?',[$season])->fetch('assoc');
+        $scope=function(string $date) use ($season,$activities,$escopoPorData,$asOf) {
+            $rows=$this->composicao($season,$date);
+            $ids=array_flip(array_column($activities,'id'));
+            return array_values(array_filter($rows,fn($a)=>($asOf===null || $a['created']<=$asOf)
+                && ($escopoPorData ? $escopoPorData($a) : isset($ids[$a['id']]))));
+        };
+        if ($cut) $activities=$scope($reference);
+        $hasBlocks=static fn(array $rows): bool => (bool)array_filter($rows,static fn($row)=>($row['inicio_bloco']??null)!==null);
+        $consolidado=$hasBlocks($activities);
+        if ($consolidado) $weights=array_column($activities,'peso_vigente','id');
         $targets=$plan?json_decode($plan['conteudo'],true,512,JSON_THROW_ON_ERROR):[];
         $points=[]; $counts=['total'=>count($activities),'sem_inicio'=>0,'andamento'=>0,'concluidas'=>0,'pendentes'=>0]; $details=[];
         foreach ($activities as $a) {
@@ -201,14 +254,16 @@ final class Evolucao
         }
         foreach ($this->calendar($season) as $week) {
             $date=$week['referencia']; $values=[];$planned=[];$allPlanned=true;
-            foreach ($activities as $a) { $values[$a['id']]=$this->state((int)$a['id'],$date,$asOf)['percentual'];if($scopedCalendars){$p=$calendarService->planned($a,$date,$asOf);if($p===null)$allPlanned=false;else$planned[$a['id']]=$p;} }
-            $points[]=['simples'=>$date<=$reference&&$values?round(array_sum($values)/count($values),4):null,'referencia'=>$date,'programado'=>$scopedCalendars?($allPlanned?self::weighted($planned,$weights):null):($targets[$date]??null),'realizado'=>$date<=$reference?self::weighted($values,$weights):null,'tendencia'=>null];
+            $orders=$cut?$scope($date):$activities;
+            $pointWeights=$hasBlocks($orders)?array_column($orders,'peso_vigente','id'):$legacyWeights;
+            foreach ($orders as $a) { $values[$a['id']]=$this->state((int)$a['id'],$date,$asOf)['percentual'];if($scopedCalendars){$p=$calendarService->planned($a,$date,$asOf);if($p===null)$allPlanned=false;else$planned[$a['id']]=$p;} }
+            $points[]=['simples'=>$date<=$reference&&$values?round(array_sum($values)/count($values),4):null,'referencia'=>$date,'programado'=>$scopedCalendars?($allPlanned?self::weighted($planned,$legacyWeights):null):($targets[$date]??null),'realizado'=>$date<=$reference?self::weighted($values,$pointWeights):null,'tendencia'=>null];
         }
         $past=array_values(array_filter($points,fn($p)=>$p['referencia']<=$reference && $p['realizado']!==null));
         $last=$past?end($past):null; $previous=count($past)>1?$past[count($past)-2]:null;
         $actual=$last['realizado']??null; $target=$scopedCalendars?($last['programado']??null):($targets[$reference]??null);
         // The approved plan is for the complete season, never silently reused as a sector target.
-        $whole=$this->activities($season);
+        $whole=$cut?$this->composicao($season,$reference):$this->activities($season);
         if ($asOf!==null) { $whole=array_values(array_filter($whole,fn($a)=>$a['created']<=$asOf)); }
         $full=count($activities)===count($whole);
         if (!$full && !$scopedCalendars) { $target=null; foreach($points as &$p) { $p['programado']=null; } unset($p); }
@@ -223,6 +278,6 @@ final class Evolucao
         foreach($groups as &$items) { foreach($items as &$g) { $g['realizado']=self::weighted($g['valores'],$weights); $g['quantidade']=count($g['valores']); $g['simples']=round(array_sum($g['valores'])/$g['quantidade'],4); $g['soma_pesos']=array_sum(array_intersect_key($weights,$g['valores'])); } unset($g); } unset($items);
         $simpleValues=array_column(array_column($details,'estado'),'percentual');
         $simple=$simpleValues?round(array_sum($simpleValues)/count($simpleValues),4):null;
-        return compact('counts','details','points','weight','plan','groups','simple')+['realizado'=>$actual,'programado'=>$target,'desvio'=>$actual!==null&&$target!==null?$actual-$target:null,'variacao'=>$actual!==null&&$previous!==null?$actual-$previous['realizado']:null,'escopo_completo'=>$full];
+        return compact('counts','details','points','weight','plan','groups','simple','consolidado')+['realizado'=>$actual,'programado'=>$target,'desvio'=>$actual!==null&&$target!==null?$actual-$target:null,'variacao'=>$actual!==null&&$previous!==null?$actual-$previous['realizado']:null,'escopo_completo'=>$full];
     }
 }

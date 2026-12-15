@@ -31,6 +31,80 @@ class CurvaSemanalTest extends TestCase
         PeriodoContexto::set($this->season);$this->auth($this->admin);$this->enableCsrfToken('PCM_ENTRESSAFRA_CSRF');
     }
     protected function tearDown(): void { PeriodoContexto::set(null);Access::table('Atividades')->getConnection()->execute('DELETE FROM mecanica_curva_versoes');parent::tearDown(); }
+    public function testConsolidacaoMoendaPreservaHistoricoPesosELancamentos(): void
+    {
+        $db=Access::table('Atividades')->getConnection();
+        $today=new \DateTimeImmutable('today',new \DateTimeZone('America/Sao_Paulo'));
+        $cut=$today->format('Y-m-d');
+        $before=$today->modify('-1 day')->format('Y-m-d');
+        $db->begin();
+        try {
+            $db->update('entressafras',['data_inicio'=>$today->modify('-30 days')->format('Y-m-d'),
+                'data_fim'=>$today->modify('+30 days')->format('Y-m-d')],['id'=>$this->season]);
+            $db->update('cadernos',['nome'=>'MOENDA'],['id'=>$this->book]);
+            $map=json_decode(file_get_contents(RESOURCES.'moenda-2026-2027.json'),true,512,JSON_THROW_ON_ERROR);
+            $ids=[];
+            foreach ($map as $rows) {
+                foreach ($rows as $number=>$pct) {
+                    if (!in_array($number,['005781','005812','005903','005929','005950'],true)) {
+                        $ids[$number]=$this->duplicateOrder($number,'01');
+                    }
+                }
+            }
+            $this->assertCount(329,$ids);
+            $alias=$this->duplicateOrder('006539','01');
+            $this->duplicateOrder('005952','01');
+            $other=$this->duplicateOrder('006643','01');
+            $db->update('atividades',['caderno_id'=>null,'area_curva_id'=>$this->other],['id'=>$ids['005599']]);
+            $activate=fn()=>\App\Service\ConsolidacaoMoenda::ativar($this->admin,$this->season,$this->book,$cut,true,true);
+            $activate();$activate();
+            $curve=new \App\Service\Curva();
+            [$where,$params]=$curve->scope($this->season,(string)$this->other);
+            $this->assertSame([$ids['005599']],array_map('intval',array_column($curve->roster($where,$params,$before),'id')));
+            $this->assertSame([],$curve->roster($where,$params,$cut));
+            [$where,$params]=$curve->scope($this->season,(string)$this->area);
+            $current=array_column($curve->roster($where,$params,$cut),null,'os_numero');
+            $this->assertCount(18,$current); // 13 principais, uma avulsa e quatro O.S. da fixture.
+            $this->assertEquals(339,array_sum(array_column($current,'peso')));
+            $this->assertArrayHasKey('006643',$current);
+            $this->assertArrayNotHasKey('006539',$current);
+            $this->assertSame($this->book,(int)Access::table('Atividades')->get($ids['005599'])->caderno_id);
+            $history=new \App\Service\Evolucao();
+            $initial=1800/19;
+            $this->assertEquals(0,$history->state($ids['005599'],$before)['percentual']);
+            $this->assertEqualsWithDelta($initial,$history->state($ids['005599'],$cut)['percentual'],1e-9);
+            $this->assertEqualsWithDelta((11398+250)/339,$curve->report($this->season,(string)$this->area)['metrics']['realizado'],0.0001);
+            $this->assertEqualsWithDelta((11398+250)/339,(new CurvaSemanal())->report($this->season,$this->area,$today,$cut)['latest']['realizado'],0.0001);
+            foreach ([$alias,$other,$ids['005579']] as $id) {
+                try {
+                    $history->saveBatch($this->admin,$this->season,$cut,[['atividade_id'=>$id,'percentual'=>100,'revisao'=>0]],bin2hex(random_bytes(16)));
+                    $this->fail('A gravação fora da principal deveria ser bloqueada.');
+                } catch (\DomainException $e) {
+                    $this->assertStringContainsString('restrita às principais',$e->getMessage());
+                }
+            }
+            $history->saveBatch($this->admin,$this->season,$cut,[['atividade_id'=>$ids['005599'],'percentual'=>99,'revisao'=>0]],bin2hex(random_bytes(16)));
+            $this->assertEquals(99,$history->state($ids['005599'],$cut)['percentual']);
+            $this->assertEqualsWithDelta((11398+250-1800+19*99)/339,$curve->report($this->season)['metrics']['realizado'],0.0001);
+            $grade=new \App\Service\EvolucaoSemanal($today);
+            $weeks=$grade->weeks($this->season);
+            $week=end($weeks);
+            $record=$history->state($ids['005599'],$cut)['registro'];
+            $row=['atividade_id'=>$ids['005599'],'referencia'=>$week['fim'],'percentual'=>100,
+                'base'=>99,'revisao'=>1,'base_registro'=>$record['id']];
+            $saved=$grade->save($this->admin,$this->season,$this->area,[$row],bin2hex(random_bytes(16)));
+            $this->assertSame(1,$saved['quantidade']);
+            $this->assertEquals(100,(new \App\Service\Evolucao())->state($ids['005599'],$cut)['percentual']);
+            $closed=(new CurvaSemanal())->close($this->admin,$this->season,$this->area,$week['referencia'],null,null,$today->modify('+7 days'));
+            $snapshot=$this->content($closed);
+            $this->assertEqualsWithDelta((11398+250-1800+19*100)/339,$snapshot['realizado'],1e-6);
+            $this->assertEquals(339,array_sum(array_column($snapshot['ordens'],'peso')));
+            $this->assertSame(18,$snapshot['quantidade']);
+        } finally {
+            $db->rollback();
+        }
+    }
+
     private function auth(int $id): void
     {
         $actor=Access::actor($id);$this->session(['Periodo'=>['id'=>$this->season,'usuario_id'=>$id],'Auth'=>['id'=>$id,'stamp'=>hash('sha256',$actor->senha_hash),'last'=>time()]]);

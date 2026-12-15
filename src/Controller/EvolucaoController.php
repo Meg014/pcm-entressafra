@@ -19,15 +19,15 @@ class EvolucaoController extends OperacaoController
         $this->options(); $this->set(compact('season','weeks','reference'));
         return [$season,$weeks,$reference];
     }
-    private function scoped(Evolucao $s,int $season): array
+    private function filtroHistorico(): callable
     {
         $allowed=array_map('intval',Access::sectors($this->currentUser));
-        return array_values(array_filter($s->activities($season),function($a)use($allowed) {
+        return function($a)use($allowed) {
             if ($this->currentUser->perfil==='RESPONSAVEL_SETOR' && !in_array((int)$a['setor_executante_id'],$allowed,true)) { return false; }
             foreach(['setor_id'=>'setor_executante_id','caderno_id'=>'caderno_id'] as $filter=>$field) { if ($this->request->getQuery($filter) && (int)$this->request->getQuery($filter)!==(int)$a[$field]) { return false; } }
             foreach(['os'=>'os_numero','bem'=>'bem'] as $filter=>$field) { if ($this->request->getQuery($filter) && mb_stripos((string)$a[$field],(string)$this->request->getQuery($filter))===false) { return false; } }
             return true;
-        }));
+        };
     }
     public function index()
     {
@@ -54,6 +54,7 @@ class EvolucaoController extends OperacaoController
             $recorded=$this->fetchTable('EvolucaoRegistros')->find()->select(['atividade_id'])->where(['semana_id IN'=>$weekIds]);
             $q->where(['Atividades.id NOT IN'=>$recorded]);
         }
+        $q->where(\App\Service\ConsolidacaoMoenda::filtroLancamento());
         $total=$q->count();$page=max(1,min((int)$this->request->getQuery('pagina',1),max(1,(int)ceil($total/10))));$rows=[];
         foreach($q->limit(10)->offset(($page-1)*10)->all() as $entity){$a=$entity->toArray()+['caderno_nome'=>$entity->caderno?->nome??'Sem caderno','setor_nome'=>$entity->setor_executante?->nome??'Pendente'];$a['estado']=$s->state((int)$entity->id,$reference);$rows[]=$a;}
         $key=$this->request->is('post')?(string)$this->request->getData('chave'):bin2hex(random_bytes(16)); $this->set(compact('rows','total','page','key'));
@@ -255,9 +256,13 @@ class EvolucaoController extends OperacaoController
         if ($asOf==='') { $asOf=null; }
         if ($asOf!==null && (!is_string($asOf) || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/D',$asOf))) { throw new \Cake\Http\Exception\BadRequestException('Data de corte inválida.'); }
         $cut=$asOf?(new \DateTimeImmutable($asOf,new \DateTimeZone('America/Sao_Paulo')))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'):null;
-        $activities=$this->scoped($s,$season);
-        if ($this->request->getQuery('pendentes')) { $s->loadHistory($season);$activities=array_values(array_filter($activities,fn($a)=>$s->state((int)$a['id'],$reference,$cut)['pendente'])); }
-        $report=$s->report($season,$activities,$reference,$this->request->getQuery('pesos')?(int)$this->request->getQuery('pesos'):null,$this->request->getQuery('metas')?(int)$this->request->getQuery('metas'):null,$cut);
+        $filter=$this->filtroHistorico();
+        if ($this->request->getQuery('pendentes')) {
+            $s->loadHistory($season);
+            $filter=fn($a)=>$filter($a) && $s->state((int)$a['id'],$reference,$cut)['pendente'];
+        }
+        $activities=array_values(array_filter($s->activities($season),$filter));
+        $report=$s->report($season,$activities,$reference,$this->request->getQuery('pesos')?(int)$this->request->getQuery('pesos'):null,$this->request->getQuery('metas')?(int)$this->request->getQuery('metas'):null,$cut,$filter);
         $weightVersions=$s->versions($season,'pesos'); $planVersions=$s->versions($season,'metas');
         $end=$season?$this->fetchTable('Entressafras')->get($season)->data_fim->format('Y-m-d'):null;
         $remaining=$end?max(0,(int)(new \DateTimeImmutable('today',new \DateTimeZone('America/Sao_Paulo')))->diff(new \DateTimeImmutable($end))->format('%r%a')):0;

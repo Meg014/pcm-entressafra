@@ -9,7 +9,7 @@ final class PorcentagensLote
     {
         PeriodoContexto::season($season);
         $areas=$area?[$area]:array_keys($this->areas($user,$season));
-        return Access::activityScope(Access::table('Atividades')->find(),$user)
+        return Access::activityScope(Access::table('Atividades')->find(),$user)->where(ConsolidacaoMoenda::filtroLancamento())
             ->innerJoinWith('Cadernos',fn($q)=>$q->where(['Cadernos.entressafra_id'=>$season,'Cadernos.area_curva_id IN'=>$areas?:[-1]]))
             ->where(['Atividades.tipo_planejamento'=>Planejamento::PROGRAMADA,'Atividades.entressafra_id'=>$season]);
     }
@@ -33,7 +33,8 @@ final class PorcentagensLote
             $q=$this->scope($user,$season,$area);if($search!=='')$q->where(['Atividades.os_numero LIKE'=>'%'.$search.'%']);
             $total=$q->count();$pages=max(1,(int)ceil($total/50));$page=min($page,$pages);$s=new Evolucao();$s->loadHistory($season);
             foreach($q->orderBy(['Atividades.os_numero'=>'ASC','Atividades.id'=>'ASC'])->limit(50)->offset(($page-1)*50)->all() as $a){
-                $state=$s->state((int)$a->id,$reference);$rows[]=['id'=>(int)$a->id,'numero'=>$a->os_numero,'descricao'=>OsApresentacao::description($a->descricao_atividade,json_decode($a->snapshot_totvs??'{}',true)??[]),'bem'=>$a->bem,'percentual'=>$state['percentual'],'revisao'=>$state['revisao']];
+                $rowReference=max($reference,$s->inicioBloco((int)$a->id)??$reference);
+                $state=$s->state((int)$a->id,$rowReference);$rows[]=['id'=>(int)$a->id,'numero'=>$a->os_numero,'descricao'=>OsApresentacao::description($a->descricao_atividade,json_decode($a->snapshot_totvs??'{}',true)??[]),'bem'=>$a->bem,'referencia'=>$rowReference,'percentual'=>round($state['percentual'],2),'revisao'=>$state['revisao']];
             }
             $missing=[];foreach($rows as $i=>$row)if($row['descricao']==='Descrição não informada')$missing[$row['numero']]=$i;
             if($missing){
@@ -65,14 +66,21 @@ final class PorcentagensLote
                 $a=$this->scope($user,$season,$area)->where(['Atividades.id'=>$id])->first();
                 if(!$a)throw new \DomainException('Uma O.S. não pertence mais ao setor/caderno autorizado. As alterações foram preservadas.');
                 if($r['percentual']===$r['base'])continue;
-                if($r['referencia']!==$reference)throw new \DomainException('A referência automática mudou. Recarregue e confira os valores antes de salvar.');
-                $state=$s->state($id,$reference);
-                if($state['percentual']!==$r['base']||$state['revisao']!==$r['revisao'])throw new \DomainException('Outra pessoa alterou a O.S. '.$a->os_numero.'. Valor atual: '.$state['percentual'].'%. Recarregue e confira o valor salvo antes de refazer a alteração.');
+                $rowReference=max($reference,$s->inicioBloco($id)??$reference);
+                if($r['referencia']!==$rowReference)throw new \DomainException('A referência automática mudou. Recarregue e confira os valores antes de salvar.');
+                $state=$s->state($id,$rowReference);
+                if(round($state['percentual'],2)!==$r['base']||$state['revisao']!==$r['revisao'])throw new \DomainException('Outra pessoa alterou a O.S. '.$a->os_numero.'. Valor atual: '.$state['percentual'].'%. Recarregue e confira o valor salvo antes de refazer a alteração.');
                 if($r['percentual']<$state['percentual'])throw new \DomainException('O.S. '.$a->os_numero.': redução de percentual exige correção administrativa separada.');
-                foreach($s->history($id) as $history)if($history['referencia']>$reference)throw new \DomainException('O.S. '.$a->os_numero.': o histórico posterior exige correção administrativa separada.');
-                $changed[]=['atividade_id'=>$id,'percentual'=>$r['percentual'],'revisao'=>$r['revisao']];
+                foreach($s->history($id) as $history)if($history['referencia']>$rowReference)throw new \DomainException('O.S. '.$a->os_numero.': o histórico posterior exige correção administrativa separada.');
+                $changed[$rowReference][]=['atividade_id'=>$id,'percentual'=>$r['percentual'],'revisao'=>$r['revisao']];
             }
-            $ids=[];foreach(array_chunk($changed,200) as $index=>$chunk){$part=(new Evolucao())->saveBatch($actor,$season,$reference,$chunk,hash('sha256',$batchKey.':'.$index),true);$ids=array_merge($ids,$part['atividades']);}
+            $ids=[];
+            foreach ($changed as $date=>$items) {
+                foreach (array_chunk($items,200) as $index=>$chunk) {
+                    $part=(new Evolucao())->saveBatch($actor,$season,$date,$chunk,hash('sha256',$batchKey.':'.$date.':'.$index),true);
+                    $ids=array_merge($ids,$part['atividades']);
+                }
+            }
             $result=['quantidade'=>count($ids),'atividades'=>$ids];
             if($ids)$db->insert('evolucao_lotes',['usuario_id'=>$actor,'chave'=>$batchKey,'hash'=>$hash,'resultado'=>json_encode($result,JSON_THROW_ON_ERROR),'created'=>gmdate('Y-m-d H:i:s')]);
             return $result;

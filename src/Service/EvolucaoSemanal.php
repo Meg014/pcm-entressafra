@@ -22,7 +22,7 @@ final class EvolucaoSemanal
     private function scope($user,int $season,int $area)
     {
         $areas=$area?[$area]:array_keys($this->areas($user,$season));
-        return Access::activityScope(Access::table('Atividades')->find()->leftJoinWith('Cadernos'),$user)->where(['Atividades.tipo_planejamento'=>Planejamento::PROGRAMADA,'Atividades.entressafra_id'=>$season,'COALESCE(Atividades.area_curva_id,Cadernos.area_curva_id) IN'=>$areas?:[-1]],['COALESCE(Atividades.area_curva_id,Cadernos.area_curva_id)'=>'integer']);
+        return Access::activityScope(Access::table('Atividades')->find()->leftJoinWith('Cadernos'),$user)->where(ConsolidacaoMoenda::filtroLancamento())->where(['Atividades.tipo_planejamento'=>Planejamento::PROGRAMADA,'Atividades.entressafra_id'=>$season,'COALESCE(Atividades.area_curva_id,Cadernos.area_curva_id) IN'=>$areas?:[-1]],['COALESCE(Atividades.area_curva_id,Cadernos.area_curva_id)'=>'integer']);
     }
     /** Exact cell only; absent entries stay NULL while carry-forward is handled by Evolucao::state. */
     public static function cell(array $history,array $week): ?array
@@ -82,17 +82,26 @@ final class EvolucaoSemanal
                 if($r['legacy']&&$r['percentual']===$r['base'])continue;
                 if(($r['legacy']?($e->state($id,$ref)['percentual']!==$r['base']):($current!==$r['base']||(int)($cell['id']??0)!==$r['base_registro']))||(int)($cell['revisao']??0)!==$r['revisao'])throw new \DomainException($label.': outra pessoa alterou esta célula. Recarregue e compare os valores; seu rascunho foi mantido.');
                 if($current===$r['percentual'])continue;
-                $changed[$cellKey]=$r+['old'=>$cell,'label'=>$label];
+                ConsolidacaoMoenda::exigirLancamento($season,$id,$ref);
+                $inicio=$e->inicioBloco($id);
+                if ($cell && $inicio!==null && $cell['referencia']<$inicio) {
+                    throw new \DomainException('A célula já contém uma medição anterior ao corte. Use o lançamento individual.');
+                }
+                $changed[$cellKey]=$r+['old'=>$cell,'label'=>$label,'inicio_bloco'=>$inicio];
             }
             // Check the final proposed timeline, including other edited cells in this same batch.
             foreach($changed as $cellKey=>$r){$id=$r['atividade_id'];$ref=$r['referencia'];$history=$histories[$id];$before=0.;$after=null;
+                if ($r['inicio_bloco']!==null) {
+                    $history=array_filter($history,fn($entry)=>$entry['referencia'] >= $r['inicio_bloco']);
+                    $before=$e->state($id,$r['inicio_bloco'])['anterior'];
+                }
                 foreach($weeks as $w){$other=$changed[$id.':'.$w['fim']]??null;$cell=self::cell($history,$w);$value=$other['percentual']??($cell===null?null:(float)$cell['percentual']);if($value===null)continue;if($w['fim']<$ref)$before=$value;elseif($w['fim']>$ref){$after=$value;break;}}
                 $reduction=$r['percentual']<$before||($r['old']!==null&&$r['percentual']<(float)$r['old']['percentual'])||($after!==null&&$r['percentual']>$after);
                 $changed[$cellKey]['exceptional']=$reduction;$changed[$cellKey]['acumulado_anterior']=$before;
                 if($reduction&&(!$r['confirmar_reducao']||$r['motivo']===''))throw new \DomainException($r['label'].': correção excepcional do acumulado exige confirmação e justificativa.');
             }
             $saved=[];$now=($this->now??new \DateTimeImmutable('now'))->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
-            foreach($changed as $r){$id=$r['atividade_id'];$ref=$r['referencia'];$targetRef=$r['old']['referencia']??$weeks[$ref]['inicio'];
+            foreach($changed as $r){$id=$r['atividade_id'];$ref=$r['referencia'];$targetRef=$r['old']['referencia']??max($weeks[$ref]['inicio'],$r['inicio_bloco']??$weeks[$ref]['inicio']);
                 if($db->getDriver() instanceof \Cake\Database\Driver\Postgres)$db->execute('INSERT INTO evolucao_semanas (entressafra_id,referencia) VALUES (?,?) ON CONFLICT (entressafra_id,referencia) DO NOTHING',[$season,$targetRef]);
                 elseif(!$db->execute('SELECT id FROM evolucao_semanas WHERE entressafra_id=? AND referencia=?',[$season,$targetRef])->fetch('assoc'))$db->insert('evolucao_semanas',['entressafra_id'=>$season,'referencia'=>$targetRef]);
                 $week=$db->execute('SELECT id FROM evolucao_semanas WHERE entressafra_id=? AND referencia=?',[$season,$targetRef])->fetch('assoc');$revision=(int)$db->execute('SELECT MAX(revisao) AS n FROM evolucao_registros WHERE atividade_id=? AND semana_id=?',[$id,$week['id']])->fetch('assoc')['n']+1;

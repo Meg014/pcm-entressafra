@@ -23,10 +23,14 @@ final class CurvaMecanica
         if ($group!=='geral'&&!$this->isMechanical($season,$area)) throw new \DomainException('A divisão das curvas é exclusiva da MECÂNICA.');
     }
 
-    public function orders(int $season, int $area): array
+    public function orders(int $season, int $area, bool $incluirHistorico=false): array
     {
         if (!$this->isMechanical($season,$area)) throw new \DomainException('Selecione o setor MECÂNICA da entressafra atual.');
         [$where,$params]=(new Curva())->scope($season,(string)$area);
+        if ($incluirHistorico) {
+            $where="(($where) OR (a.entressafra_id=? AND EXISTS (SELECT 1 FROM moenda_membros m WHERE m.atividade_id=a.id AND m.area_anterior=?)))";
+            array_push($params,$season,$area);
+        }
         return $this->db()->execute('SELECT a.id,a.os_numero,a.os_filial,a.os_chave,a.descricao_atividade FROM atividades a LEFT JOIN cadernos c ON c.id=a.caderno_id WHERE '.$where.' ORDER BY a.os_numero,a.os_filial,a.id',$params)->fetchAll('assoc');
     }
 
@@ -52,19 +56,19 @@ final class CurvaMecanica
         return $this->groupIds($season,$area,'redutores',$asOf);
     }
 
-    public function bombaIds(int $season, int $area, ?string $asOf=null): array
+    public function bombaIds(int $season, int $area, ?string $asOf=null,bool $incluirHistorico=false): array
     {
-        return $this->groupIds($season,$area,'bombas',$asOf);
+        return $this->groupIds($season,$area,'bombas',$asOf,$incluirHistorico);
     }
 
-    private function groupIds(int $season, int $area, string $group, ?string $asOf): array
+    private function groupIds(int $season, int $area, string $group, ?string $asOf,bool $incluirHistorico=false): array
     {
         $version=$this->version($season,$area,$asOf);
         $manualGroup=$version?($version['grupo_manual']??'redutores'):'bombas';
         if(!in_array($manualGroup,['redutores','bombas'],true))throw new \DomainException('Versão com grupo manual inválido.');
         $saved=$version?json_decode($version['conteudo'],true,512,JSON_THROW_ON_ERROR):[];
         $identities=[];foreach($saved as $row)$identities[self::identity($row)]=true;
-        return array_map(fn($row)=>(int)$row['id'],array_values(array_filter($this->orders($season,$area),fn($row)=>isset($identities[self::identity($row)])===($group===$manualGroup))));
+        return array_map(fn($row)=>(int)$row['id'],array_values(array_filter($this->orders($season,$area,$incluirHistorico),fn($row)=>isset($identities[self::identity($row)])===($group===$manualGroup))));
     }
 
     public function counts(int $season, int $area): array
